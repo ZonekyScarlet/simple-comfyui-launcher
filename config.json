@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "branding": {
+    "company_name": "邢帅教育",
+    "product_name": "ComfyUI 启动器",
+    "logo": "assets/logo.png",
+    "icon": "assets/icon.ico",
+    "primary_color": "#00b783",
+    "accent_color": "#5acbb1",
+    "dark_mode": true,
+    "splash_text": "正在启动工作环境…"
+  },
+  "defaults": {
+    "comfyui_root": "D:\\ComfyUI-XS-3.0",
+    "python_exe": "python\\python.exe",
+    "port": 8188,
+    "listen": "127.0.0.1",
+    "extra_args": "",
+    "vram_mode": "auto",
+    "prec_mode": "auto",
+    "cross_attn": "auto",
+    "auto_restart": true,
+    "auto_restart_max": 3,
+    "mirrors": {
+      "pypi": "https://mirrors.aliyun.com/pypi/simple/",
+      "pypi_fallback": "https://pypi.tuna.tsinghua.edu.cn/simple",
+      "huggingface": "https://hf-mirror.com",
+      "modelscope": "https://www.modelscope.cn",
+      "github_proxy": "https://gh-proxy.com/"
+    }
+  },
+  "update": {
+    "feed_url": "https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
+    "feed_url_fallback": "https://gh-proxy.com/https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
+    "check_on_start": true,
+    "channel": "stable"
+  },
+  "modules": {
+    "mod_launch": true,
+    "mod_plugins": true,
+    "mod_models": true,
+    "mod_versions": true,
+    "mod_skins": true,
+    "mod_advanced": true
+  }
+}

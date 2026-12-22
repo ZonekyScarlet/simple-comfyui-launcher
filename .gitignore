@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 运行期数据（启动器写到 ComfyUI 根目录 _launcher 下）
+_launcher/
+*.log
+
+# 本地个人配置与备份
+config.local.json
+*.bak
+
+# 工具与系统
+.workbuddy/
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store
