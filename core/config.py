@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import time
@@ -37,6 +38,11 @@ def _deep_merge(base: dict, override: dict) -> dict:
 
 
 def load_config() -> dict:
+    # 仅供开发/测试：用环境变量指向另一份配置文件
+    override = os.environ.get("COMFY_LAUNCHER_CONFIG", "").strip()
+    if override and Path(override).exists():
+        with open(override, encoding="utf-8") as f:
+            return json.load(f)
     path = resource_path("config.json")
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)

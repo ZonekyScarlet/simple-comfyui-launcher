@@ -5,8 +5,13 @@ import ctypes
 import sys
 
 
-def main() -> int:
-    if sys.platform == "win32":
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0].lower() in ("start", "stop", "status", "--daemon", "cli"):
+        from core import cli
+        return cli.run(args)
+
+    if sys.platform == "win32" and not args:
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Xsteach.ComfyUILauncher")
         except Exception:

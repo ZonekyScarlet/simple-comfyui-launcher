@@ -100,6 +100,7 @@ def register(app, panel) -> None:
 
     hint = QLabel("启动器会自动在后台启动服务，就绪后可在这里或浏览器继续操作")
     hint.setObjectName("Muted")
+    hint.setWordWrap(True)
     hl.addWidget(hint)
     lay.addWidget(hero)
 
@@ -201,10 +202,19 @@ def register(app, panel) -> None:
     main_btn.clicked.connect(on_main_click)
     browser_btn.clicked.connect(open_browser)
 
+    state_hint = {
+        "stopped": "启动器会自动在后台启动服务，就绪后可在这里或浏览器继续操作",
+        "starting": "正在启动 ComfyUI，首次启动约需 40 秒，请稍候…",
+        "running": f"已就绪，可打开 http://127.0.0.1:{port} 使用",
+        "stopping": "正在停止…",
+        "error": "启动遇到问题，诊断信息已记录，助手会协助处理；可稍后重新启动",
+    }
+
     def refresh():
         st = app.proc.state
         dot.setStyleSheet(f"background-color: {_STATUS_COLOR.get(st, '#5a6774')}; border-radius: 5px;")
         st_label.setText(_STATUS_TEXT.get(st, st))
+        hint.setText(state_hint.get(st, state_hint["stopped"]))
         browser_btn.setEnabled(st == "running")
         if st in ("starting", "running", "stopping"):
             if st == "running":
@@ -216,7 +226,7 @@ def register(app, panel) -> None:
                 main_btn.setEnabled(False)
         else:
             main_btn.setEnabled(True)
-            set_main_button("PrimaryButton", "启动 ComfyUI")
+            set_main_button("PrimaryButton", "重新启动 ComfyUI" if st == "error" else "启动 ComfyUI")
 
         if st != last_state["s"]:
             if st == "running" and last_state["s"] in ("starting", "stopped", None):
