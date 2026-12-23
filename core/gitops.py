@@ -271,3 +271,103 @@ def clone(url, dest, depth: int = 1, timeout: int = 300,
         args += ["--depth", str(dep)]
     args += ["--", u, str(d)]
     return run_git(args, d.parent, timeout=timeout, git_exe=git_exe)
+
+
+# ---------------- 版本页表格用：带本地时间的查询 ----------------
+
+def _to_local(text: str) -> str:
+    """把 git 的 iso8601 时间（如 2026-12-18 19:03:43 -0500）转成系统本地时间。"""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    try:
+        from datetime import datetime
+        dt = datetime.strptime(s[:26], "%Y-%m-%d %H:%M:%S %z")
+        return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return s[:19]
+
+
+def head_detail(path, git_exe: str | None = None) -> dict | None:
+    """当前 HEAD 详情：{hash, short, date, subject}（date 为本地时间）；失败返回 None。"""
+    rc, out = run_git(
+        ["log", "-1", "--date=format-local:%Y-%m-%d %H:%M:%S",
+         "--pretty=format:%H%x1f%h%x1f%cd%x1f%s"],
+        path, timeout=20, git_exe=git_exe,
+    )
+    if rc != 0 or not out.strip():
+        return None
+    parts = out.strip().split("\x1f")
+    if len(parts) < 4 or not parts[0].strip():
+        return None
+    return {
+        "hash": parts[0].strip(),
+        "short": parts[1].strip(),
+        "date": parts[2].strip(),
+        "subject": "\x1f".join(parts[3:]).strip(),
+    }
+
+
+def recent_commits_detailed(path, n: int = 40, git_exe: str | None = None) -> list[dict]:
+    """最近 n 条提交（日期带时分秒本地时间）：[{hash, short, date, subject}]；失败返回 []。"""
+    try:
+        count = max(1, int(n))
+    except (TypeError, ValueError):
+        count = 40
+    rc, out = run_git(
+        ["log", "-n", str(count), "--date=format-local:%Y-%m-%d %H:%M:%S",
+         "--pretty=format:%H%x1f%h%x1f%cd%x1f%s"],
+        path, timeout=30, git_exe=git_exe,
+    )
+    if rc != 0:
+        return []
+    commits: list[dict] = []
+    for line in out.splitlines():
+        parts = line.split("\x1f")
+        if len(parts) < 4 or not parts[0].strip():
+            continue
+        commits.append({
+            "hash": parts[0].strip(),
+            "short": parts[1].strip(),
+            "date": parts[2].strip(),
+            "subject": "\x1f".join(parts[3:]).strip(),
+        })
+    return commits[:count]
+
+
+def recent_tags(path, n: int = 60, git_exe: str | None = None) -> list[dict]:
+    """最近 n 个标签（按创建时间倒序）：[{tag, hash, short, date, subject, ref}]；失败返回 []。"""
+    try:
+        count = max(1, int(n))
+    except (TypeError, ValueError):
+        count = 60
+    fmt = "%(refname:short)%09%(objectname)%09%(*objectname)%09%(creatordate:iso8601)%09%(subject)"
+    rc, out = run_git(
+        ["for-each-ref", "--sort=-creatordate", "--count=%d" % count,
+         "--format=" + fmt, "refs/tags"],
+        path, timeout=30, git_exe=git_exe,
+    )
+    if rc != 0:
+        return []
+    tags: list[dict] = []
+    for line in out.splitlines():
+        parts = line.split("\t", 4)
+        if len(parts) < 4:
+            continue
+        tag = parts[0].strip()
+        obj = parts[1].strip()
+        peeled = parts[2].strip() if len(parts) > 2 else ""
+        date_raw = parts[3].strip() if len(parts) > 3 else ""
+        subject = parts[4].strip() if len(parts) > 4 else ""
+        commit_hash = peeled or obj
+        if not tag or not commit_hash:
+            continue
+        tags.append({
+            "tag": tag,
+            "hash": commit_hash,
+            "short": commit_hash[:7],
+            "date": _to_local(date_raw),
+            "subject": subject,
+            "ref": tag,
+        })
+    return tags[:count]

@@ -1,4 +1,4 @@
-"""版本切换：查看 ComfyUI 内核的 Git 信息，切换分支、回退到历史提交。
+"""版本切换：稳定版（tags）/ 开发版（提交）表格，每个版本一键切换。
 
 规则：
 - 所有 git 操作在后台线程执行，结果经队列交回主线程 QTimer 处理，不跨线程操作控件；
@@ -14,9 +14,11 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout,
+    QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
+    QLabel, QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
 )
 
 from core import gitops
@@ -24,7 +26,9 @@ from core import gitops
 TITLE = "版本切换"
 ORDER = 4
 
-_COMMIT_LIMIT = 20
+_TAG_LIMIT = 60
+_COMMIT_LIMIT = 40
+_HEADERS = ["版本 ID", "更新内容", "日期", "当前", "操作"]
 
 
 class _Bg:
@@ -71,20 +75,22 @@ def _fetch_info(comfy_dir: Path, git_exe: str) -> dict:
             return {"is_repo": False, "reason": "未找到 Git 程序，无法读取版本信息，请让助手协助处理。"}
         if not gitops.is_repo(comfy_dir):
             return {"is_repo": False, "reason": "当前整合包未启用 git 版本信息，无法切换版本。"}
+        head = gitops.head_detail(comfy_dir, git_exe=git_exe) or {}
+        tags = gitops.recent_tags(comfy_dir, _TAG_LIMIT, git_exe=git_exe)
+        commits = gitops.recent_commits_detailed(comfy_dir, _COMMIT_LIMIT, git_exe=git_exe)
         branch = gitops.current_branch(comfy_dir, git_exe=git_exe)
-        commit = gitops.current_commit(comfy_dir, git_exe=git_exe)
-        commits = gitops.recent_commits(comfy_dir, _COMMIT_LIMIT, git_exe=git_exe)
-        brs = gitops.branches(comfy_dir, git_exe=git_exe)
+        branches = gitops.branches(comfy_dir, git_exe=git_exe)
         remote = gitops.remote_url(comfy_dir, git_exe=git_exe)
         up = gitops.upstream_info(comfy_dir, git_exe=git_exe)
-        if not branch and not commits:
+        if not head.get("hash") and not commits:
             return {"is_repo": False, "reason": "无法读取 Git 版本信息，可能是仓库损坏或没有提交记录，请让助手协助处理。"}
         return {
             "is_repo": True,
             "branch": branch,
-            "commit": commit,
+            "head": head,
+            "tags": tags,
             "commits": commits,
-            "branches": brs,
+            "branches": branches,
             "remote": remote,
             "upstream": up,
         }
@@ -118,128 +124,144 @@ def register(app, panel) -> None:
     comfy_dir = root / "ComfyUI"
     port = int(d.get("port", 8188) or 8188)
 
-    # ---------- 标题区 ----------
+    # ---------- 标题 ----------
     head = QLabel("版本切换")
     head.setObjectName("PageTitle")
     lay.addWidget(head)
-    sub = QLabel("查看 ComfyUI 内核的 Git 版本信息，切换分支或回到旧版本")
+    sub = QLabel("选择稳定版或开发版，一键切换 ComfyUI 内核版本")
     sub.setObjectName("PageSub")
-    sub.setWordWrap(True)
     lay.addWidget(sub)
-    hint = QLabel("切换版本前请先停止 ComfyUI；这里的操作只影响 ComfyUI 内核源码，不会改动你的模型和工作流。")
+    hint = QLabel("切换版本前请先停止 ComfyUI；只影响 ComfyUI 内核源码，不会改动你的模型和工作流。")
     hint.setObjectName("Muted")
     hint.setWordWrap(True)
     lay.addWidget(hint)
 
-    # ---------- 当前版本信息卡片 ----------
+    # ---------- 顶部信息卡（仿小珠光版本页） ----------
     info_card = QFrame()
     info_card.setObjectName("Card")
     iv = QVBoxLayout(info_card)
-    iv.setContentsMargins(20, 16, 20, 16)
-    iv.setSpacing(10)
-    info_title = QLabel("当前版本")
-    info_title.setObjectName("H2")
-    iv.addWidget(info_title)
+    iv.setContentsMargins(20, 14, 20, 14)
+    iv.setSpacing(6)
     grid = QGridLayout()
-    grid.setHorizontalSpacing(18)
-    grid.setVerticalSpacing(8)
+    grid.setHorizontalSpacing(16)
+    grid.setVerticalSpacing(7)
     grid.setColumnStretch(1, 1)
     rows: dict[str, QLabel] = {}
-    for i, (key, label) in enumerate([
+    labels = [
+        ("remote", "远端地址"),
         ("branch", "当前分支"),
-        ("commit", "当前提交"),
-        ("remote", "远程仓库"),
+        ("head", "当前版本"),
         ("upstream", "远程状态"),
-    ]):
-        k = QLabel(label)
+    ]
+    for i, (key, text) in enumerate(labels):
+        k = QLabel(text)
         k.setObjectName("Muted")
+        k.setFixedWidth(64)
         v = QLabel("—")
         v.setWordWrap(True)
-        v.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        v.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         v.setTextInteractionFlags(Qt.TextSelectableByMouse)
         grid.addWidget(k, i, 0, Qt.AlignTop)
         grid.addWidget(v, i, 1)
         rows[key] = v
-    rows["remote"].setObjectName("Muted")
-    rows["upstream"].setObjectName("Muted")
     iv.addLayout(grid)
     lay.addWidget(info_card)
 
-    # ---------- 工具行 ----------
-    tool_row = QHBoxLayout()
-    tool_row.setSpacing(8)
+    # ---------- 主卡片：标签页 + 工具栏 + 表格 + 底部操作 ----------
+    card = QFrame()
+    card.setObjectName("Card")
+    cv = QVBoxLayout(card)
+    cv.setContentsMargins(20, 14, 20, 16)
+    cv.setSpacing(10)
+
+    top = QHBoxLayout()
+    top.setSpacing(8)
+    tab_stable = QPushButton("稳定版")
+    tab_stable.setObjectName("TabButton")
+    tab_stable.setCheckable(True)
+    tab_stable.setChecked(True)
+    tab_stable.setCursor(Qt.PointingHandCursor)
+    tab_dev = QPushButton("开发版")
+    tab_dev.setObjectName("TabButton")
+    tab_dev.setCheckable(True)
+    tab_dev.setCursor(Qt.PointingHandCursor)
+    top.addWidget(tab_stable)
+    top.addWidget(tab_dev)
+    top.addSpacing(6)
+    tab_hint = QLabel("")
+    tab_hint.setObjectName("Muted")
+    top.addWidget(tab_hint)
+    top.addStretch(1)
     refresh_btn = QPushButton("刷新")
     refresh_btn.setCursor(Qt.PointingHandCursor)
     fetch_btn = QPushButton("检查更新")
     fetch_btn.setCursor(Qt.PointingHandCursor)
-    fetch_btn.setToolTip("从远程获取最新的分支与提交信息，不会改动本地文件")
+    fetch_btn.setToolTip("从远程获取最新的分支与版本信息，不会改动本地文件")
     pull_btn = QPushButton("拉取最新")
     pull_btn.setCursor(Qt.PointingHandCursor)
     pull_btn.setToolTip("把当前分支更新到远程最新（仅快进合并，不会改动你的模型和工作流）")
     for b in (refresh_btn, fetch_btn, pull_btn):
-        tool_row.addWidget(b)
-    tool_row.addStretch(1)
+        top.addWidget(b)
+    cv.addLayout(top)
+
+    table = QTableWidget(0, len(_HEADERS))
+    table.setObjectName("VersionsTable")
+    table.setHorizontalHeaderLabels(_HEADERS)
+    table.verticalHeader().setVisible(False)
+    table.verticalHeader().setDefaultSectionSize(36)
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    table.setAlternatingRowColors(True)
+    table.setShowGrid(False)
+    table.setSortingEnabled(False)
+    table.setToolTip("点击行末的「切换」即可切换版本；「✓」表示当前所在版本")
+    hh = table.horizontalHeader()
+    hh.setHighlightSections(False)
+    hh.setSectionResizeMode(0, QHeaderView.Fixed)
+    hh.setSectionResizeMode(1, QHeaderView.Stretch)
+    hh.setSectionResizeMode(2, QHeaderView.Fixed)
+    hh.setSectionResizeMode(3, QHeaderView.Fixed)
+    hh.setSectionResizeMode(4, QHeaderView.Fixed)
+    table.setColumnWidth(0, 92)
+    table.setColumnWidth(2, 150)
+    table.setColumnWidth(3, 46)
+    table.setColumnWidth(4, 78)
+    cv.addWidget(table, 1)
+
     status_lbl = QLabel("就绪")
     status_lbl.setObjectName("Muted")
-    status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-    tool_row.addWidget(status_lbl)
-    lay.addLayout(tool_row)
+    cv.addWidget(status_lbl)
 
-    # ---------- 分支切换 ----------
-    br_card = QFrame()
-    br_card.setObjectName("Card")
-    bv = QHBoxLayout(br_card)
-    bv.setContentsMargins(20, 14, 20, 14)
-    bv.setSpacing(10)
-    br_title = QLabel("切换分支")
-    br_title.setObjectName("H2")
-    bv.addWidget(br_title)
+    foot1 = QHBoxLayout()
+    foot1.setSpacing(8)
+    foot1.addStretch(1)
+    back_prev_btn = QPushButton("返回切换前")
+    back_prev_btn.setCursor(Qt.PointingHandCursor)
+    back_prev_btn.setToolTip("回到上一次切换之前所在的版本")
+    foot1.addWidget(back_prev_btn)
+    cv.addLayout(foot1)
+
+    foot2 = QHBoxLayout()
+    foot2.setSpacing(8)
+    branch_lbl = QLabel("切换分支")
+    branch_lbl.setObjectName("Muted")
+    foot2.addWidget(branch_lbl)
     branch_combo = QComboBox()
-    branch_combo.setMinimumWidth(220)
+    branch_combo.setMinimumWidth(180)
     branch_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
     branch_combo.setToolTip("选择要切换到的分支")
-    bv.addWidget(branch_combo, 1)
+    foot2.addWidget(branch_combo)
     switch_branch_btn = QPushButton("切换分支")
     switch_branch_btn.setCursor(Qt.PointingHandCursor)
-    bv.addWidget(switch_branch_btn)
-    lay.addWidget(br_card)
-
-    # ---------- 提交历史 ----------
-    cm_card = QFrame()
-    cm_card.setObjectName("Card")
-    cv = QVBoxLayout(cm_card)
-    cv.setContentsMargins(20, 16, 20, 16)
-    cv.setSpacing(10)
-    cm_title = QLabel(f"提交历史（最近 {_COMMIT_LIMIT} 条）")
-    cm_title.setObjectName("H2")
-    cv.addWidget(cm_title)
-    commit_list = QListWidget()
-    commit_list.setStyleSheet(
-        "QListWidget { background: #0f141a; color: #e6ebf1; border: 1px solid #27303b;"
-        " border-radius: 8px; padding: 4px; font-size: 12px; outline: none; }"
-        "QListWidget::item { padding: 6px 8px; border-radius: 4px; }"
-        "QListWidget::item:hover { background: #1a232d; }"
-        "QListWidget::item:selected { background: #12271f; color: #00b783; }"
-    )
-    commit_list.setMinimumHeight(180)
-    commit_list.setSelectionMode(QListWidget.SingleSelection)
-    commit_list.setToolTip("● 表示当前所在版本；选中一条后可点击「切换到所选版本」")
-    cv.addWidget(commit_list, 1)
-    act_row = QHBoxLayout()
-    act_row.setSpacing(8)
-    switch_commit_btn = QPushButton("切换到所选版本")
-    switch_commit_btn.setCursor(Qt.PointingHandCursor)
+    foot2.addWidget(switch_branch_btn)
     back_latest_btn = QPushButton("回到最新")
     back_latest_btn.setCursor(Qt.PointingHandCursor)
     back_latest_btn.setToolTip("切回当前分支的最新提交")
-    back_prev_btn = QPushButton("返回切换前版本")
-    back_prev_btn.setCursor(Qt.PointingHandCursor)
-    back_prev_btn.setToolTip("回到上一次切换之前所在的提交")
-    for b in (switch_commit_btn, back_latest_btn, back_prev_btn):
-        act_row.addWidget(b)
-    act_row.addStretch(1)
-    cv.addLayout(act_row)
-    lay.addWidget(cm_card, 1)
+    foot2.addWidget(back_latest_btn)
+    foot2.addStretch(1)
+    cv.addLayout(foot2)
+    lay.addWidget(card, 1)
 
     bg = _Bg(panel)
     git_exe = gitops.find_git(cfg)
@@ -247,15 +269,20 @@ def register(app, panel) -> None:
         "busy": False,
         "is_repo": False,
         "git_ok": False,
+        "tab": "stable",       # stable=稳定版(tags) / dev=开发版(commits)
         "branch": "",
-        "commit": "",
-        "remote": "",
+        "head": {},
+        "tags": [],
         "commits": [],
         "branches": [],
+        "remote": "",
         "upstream": None,
-        "prev": "",          # 切换前版本记录（仅内存）
-        "last_branch": "",   # 最近一次得知的分支名（游离状态下用于「回到最新」）
+        "prev": "",            # 切换前版本记录（仅内存）
+        "last_branch": "",     # 最近一次得知的分支名（游离状态下用于「回到最新」）
     }
+
+    mono = QFont("Consolas")
+    mono.setPointSize(9)
 
     # ---------- 小工具 ----------
     def _set_status(text: str) -> None:
@@ -282,13 +309,94 @@ def register(app, panel) -> None:
         refresh_btn.setEnabled(not busy)
         fetch_btn.setEnabled(ok)
         pull_btn.setEnabled(ok)
+        tab_stable.setEnabled(not busy)
+        tab_dev.setEnabled(not busy)
+        rows_now = st["tags"] if st["tab"] == "stable" else st["commits"]
+        table.setEnabled(ok and bool(rows_now))
         has_branches = bool(st["branches"])
         branch_combo.setEnabled(ok and has_branches)
         switch_branch_btn.setEnabled(ok and has_branches)
-        commit_list.setEnabled(ok and bool(st["commits"]))
-        switch_commit_btn.setEnabled(ok and bool(st["commits"]))
         back_latest_btn.setEnabled(ok and (has_branches or st["branch"] not in ("", "HEAD")))
         back_prev_btn.setEnabled(ok and bool(st["prev"]))
+
+    # ---------- 表格渲染（仅主线程） ----------
+    def _render_table() -> None:
+        items = st["tags"] if st["tab"] == "stable" else st["commits"]
+        head_hash = str(st["head"].get("hash") or "")
+        table.setRowCount(0)
+        table.setRowCount(len(items))
+        for r, it in enumerate(items):
+            item_hash = str(it.get("hash") or "")
+            is_cur = bool(head_hash) and (item_hash == head_hash or head_hash.startswith(item_hash) or it.get("short") == st["head"].get("short"))
+            short = str(it.get("short") or item_hash[:7])
+            if st["tab"] == "stable":
+                tag = str(it.get("tag") or "")
+                subject = str(it.get("subject") or "")
+                if tag and subject and tag not in subject:
+                    content = f"{tag} · {subject}"
+                else:
+                    content = tag or subject
+                ref = str(it.get("ref") or tag)
+                label = tag or short
+            else:
+                content = str(it.get("subject") or "")
+                ref = item_hash
+                label = short
+            date_text = str(it.get("date") or "")
+            vals = [short, content, date_text, "✓" if is_cur else ""]
+            for c, text in enumerate(vals):
+                cell = QTableWidgetItem(text)
+                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                if c == 0:
+                    cell.setFont(mono)
+                    cell.setData(Qt.UserRole, item_hash)
+                if is_cur:
+                    f = cell.font()
+                    f.setBold(True)
+                    cell.setFont(f)
+                    cell.setToolTip("当前所在版本")
+                if c == 1:
+                    cell.setToolTip(content)
+                table.setItem(r, c, cell)
+
+            # 操作列按钮
+            if is_cur:
+                btn = QPushButton("当前")
+                btn.setEnabled(False)
+            else:
+                btn = QPushButton("切换")
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(
+                    lambda checked=False, _ref=ref, _label=label, _short=short: _confirm_switch(_ref, _label, _short)
+                )
+            btn.setFixedHeight(24)
+            btn.setStyleSheet("padding: 2px 10px; font-size: 12px;")
+            holder = QWidget()
+            hl = QHBoxLayout(holder)
+            hl.setContentsMargins(4, 2, 4, 2)
+            hl.setAlignment(Qt.AlignCenter)
+            hl.addWidget(btn)
+            table.setCellWidget(r, 4, holder)
+
+        # 标签文字与提示
+        tab_stable.setText(f"稳定版（{len(st['tags'])}）" if st["is_repo"] else "稳定版")
+        tab_dev.setText(f"开发版（{len(st['commits'])}）" if st["is_repo"] else "开发版")
+        if st["is_repo"]:
+            if st["tab"] == "stable":
+                tab_hint.setText("显示最近 %d 个稳定版标签" % len(st["tags"]) if st["tags"] else "该仓库没有稳定版标签，可切到开发版")
+            else:
+                tab_hint.setText("显示最近 %d 条提交" % len(st["commits"]))
+        else:
+            tab_hint.setText("")
+
+    def _switch_tab(which: str) -> None:
+        if st["busy"]:
+            return
+        st["tab"] = which
+        tab_stable.setChecked(which == "stable")
+        tab_dev.setChecked(which == "dev")
+        _render_table()
+        _apply_enabled()
 
     # ---------- 信息填充（仅主线程） ----------
     def _fill_branches() -> None:
@@ -305,53 +413,32 @@ def register(app, panel) -> None:
             branch_combo.setCurrentIndex(sel)
         branch_combo.blockSignals(False)
 
-    def _fill_commits() -> None:
-        commit_list.clear()
-        cur = st["commit"]
-        for c in st["commits"]:
-            is_head = bool(cur) and (c["hash"].startswith(cur) or c["short"] == cur)
-            mark = "●" if is_head else "○"
-            it = QListWidgetItem(f"{mark}  {c['short']}    {c['date']}    {c['subject']}")
-            it.setData(Qt.UserRole, c["hash"])
-            it.setData(Qt.UserRole + 1, c["short"])
-            if is_head:
-                it.setToolTip("当前所在版本")
-            commit_list.addItem(it)
-
-    def _apply_info(data: dict, notice: str | None) -> None:
+    def _apply_info(data: dict, notice: str | None = None) -> None:
         st["busy"] = False
         if data.get("is_repo"):
             st["is_repo"] = True
             st["git_ok"] = True
             st["branch"] = str(data.get("branch") or "")
-            st["commit"] = str(data.get("commit") or "")
-            st["remote"] = str(data.get("remote") or "")
+            st["head"] = dict(data.get("head") or {})
+            st["tags"] = list(data.get("tags") or [])
             st["commits"] = list(data.get("commits") or [])
             st["branches"] = list(data.get("branches") or [])
+            st["remote"] = str(data.get("remote") or "")
             st["upstream"] = data.get("upstream")
             if st["branch"] and st["branch"] != "HEAD":
                 st["last_branch"] = st["branch"]
 
-            b = st["branch"]
-            rows["branch"].setText("未在分支上（单独提交状态）" if b == "HEAD" else (b or "—"))
-
-            # 当前提交：短 hash + 提交日期 + 标题
-            head_info = None
-            for c in st["commits"]:
-                if st["commit"] and (c["hash"].startswith(st["commit"]) or c["short"] == st["commit"]):
-                    head_info = c
-                    break
-            if head_info is None and st["commits"]:
-                head_info = st["commits"][0]
-            if head_info:
-                rows["commit"].setText(f"{head_info['short']} · {head_info['date']} · {head_info['subject']}")
-                rows["commit"].setToolTip(head_info["hash"])
-            else:
-                rows["commit"].setText(st["commit"] or "—")
-                rows["commit"].setToolTip("")
-
             rows["remote"].setText(st["remote"] or "未配置远程仓库")
             rows["remote"].setToolTip(st["remote"] or "")
+            b = st["branch"]
+            rows["branch"].setText("未在分支上（单独提交状态）" if b == "HEAD" else (b or "—"))
+            h = st["head"]
+            if h.get("hash"):
+                rows["head"].setText(f"{h['hash']}  （{h.get('date', '')}）")
+                rows["head"].setToolTip(str(h.get("subject") or ""))
+            else:
+                rows["head"].setText("—")
+                rows["head"].setToolTip("")
             up = st["upstream"]
             if up is None:
                 rows["upstream"].setText("未关联远程分支，暂时无法比较更新")
@@ -364,27 +451,29 @@ def register(app, panel) -> None:
             rows["upstream"].setToolTip(str(up.get("upstream") if up else "") or "")
 
             _fill_branches()
-            _fill_commits()
+            _render_table()
         else:
+            reason = str(data.get("reason") or "当前整合包未启用 git 版本信息，无法切换版本。")
             st["is_repo"] = False
             st["git_ok"] = False
             st["branch"] = ""
-            st["commit"] = ""
-            st["remote"] = ""
+            st["head"] = {}
+            st["tags"] = []
             st["commits"] = []
             st["branches"] = []
+            st["remote"] = ""
             st["upstream"] = None
-            rows["branch"].setText("—")
-            rows["commit"].setText(data.get("reason") or "当前整合包未启用 git 版本信息，无法切换版本。")
-            rows["commit"].setToolTip("")
             rows["remote"].setText("—")
             rows["remote"].setToolTip("")
+            rows["branch"].setText("—")
+            rows["head"].setText(reason)
+            rows["head"].setToolTip("")
             rows["upstream"].setText("—")
             rows["upstream"].setToolTip("")
             branch_combo.blockSignals(True)
             branch_combo.clear()
             branch_combo.blockSignals(False)
-            commit_list.clear()
+            _render_table()
         _apply_enabled()
         if not st["busy"]:
             _set_status(notice if notice is not None else "就绪")
@@ -439,6 +528,24 @@ def register(app, panel) -> None:
             msg = "切换失败：可能有本地修改或冲突。请先停止 ComfyUI，并让助手协助处理。"
         QMessageBox.warning(panel, "切换失败", msg)
         _load_info(notice="切换失败，请重试或请助手处理")
+
+    def _confirm_switch(ref: str, label: str, short: str) -> None:
+        if st["busy"] or not (st["is_repo"] and st["git_ok"]):
+            return
+        h = st["head"]
+        if h.get("hash") and (h["hash"] == ref or h.get("short") == short):
+            QMessageBox.information(panel, "提示", "当前已经在这个版本上，无需切换。")
+            return
+        ans = QMessageBox.question(
+            panel, "切换版本",
+            f"确定切换到 {label}（{short}）吗？\n\n"
+            "切换后可能影响插件兼容性。\n"
+            "操作前请先停止 ComfyUI；只影响内核源码，不动模型和工作流。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        _run_checkout(ref, f"已切换到 {label}")
 
     # ---------- 按钮动作 ----------
     def _on_fetch() -> None:
@@ -528,37 +635,6 @@ def register(app, panel) -> None:
             return
         _run_checkout(name, f"已切换到分支 {name}")
 
-    def _on_switch_commit() -> None:
-        if st["busy"] or not (st["is_repo"] and st["git_ok"]):
-            return
-        it = commit_list.currentItem()
-        if it is None:
-            QMessageBox.information(panel, "提示", "请先在提交历史列表中选中一个版本，再点击「切换到所选版本」。")
-            return
-        full = str(it.data(Qt.UserRole) or "")
-        short = str(it.data(Qt.UserRole + 1) or full[:8])
-        subject = ""
-        for c in st["commits"]:
-            if c["hash"] == full:
-                short = c["short"]
-                subject = c["subject"]
-                break
-        if not full:
-            QMessageBox.warning(panel, "切换失败", "没有读到所选版本的信息，请点「刷新」后重试。")
-            return
-        if st["commit"] and (full.startswith(st["commit"]) or short == st["commit"]):
-            QMessageBox.information(panel, "提示", "当前已经在这个版本上，无需切换。")
-            return
-        ans = QMessageBox.question(
-            panel, "切换到所选版本",
-            f"将把 ComfyUI 内核切到该提交：\n\n{short}  {subject}\n\n"
-            "切换后可能影响插件兼容性，确定继续吗？\n（操作前请先停止 ComfyUI；只影响内核源码，不动模型和工作流）",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
-            return
-        _run_checkout(full, f"已切换到版本 {short}")
-
     def _latest_branch() -> str:
         b = st["branch"]
         if b and b != "HEAD":
@@ -614,11 +690,12 @@ def register(app, panel) -> None:
         _run_checkout(prev, f"已返回切换前版本 {prev}")
 
     # ---------- 信号与首次加载 ----------
+    tab_stable.clicked.connect(lambda: _switch_tab("stable"))
+    tab_dev.clicked.connect(lambda: _switch_tab("dev"))
     refresh_btn.clicked.connect(lambda: _load_info(notice="已刷新版本信息"))
     fetch_btn.clicked.connect(_on_fetch)
     pull_btn.clicked.connect(_on_pull)
     switch_branch_btn.clicked.connect(_on_switch_branch)
-    switch_commit_btn.clicked.connect(_on_switch_commit)
     back_latest_btn.clicked.connect(_on_back_latest)
     back_prev_btn.clicked.connect(_on_back_prev)
     _apply_enabled()

@@ -308,6 +308,52 @@ QComboBox QAbstractItemView {
 QToolTip { background: __TOOLTIP_BG__; color: __TOOLTIP_TEXT__; border: 1px solid __TOOLTIP_BORDER__; }
 QDialog, QMessageBox { background: __DIALOG_BG__; }
 QMessageBox QLabel { color: __TEXT__; }
+
+QPushButton#TabButton {
+    background: transparent;
+    color: __MUTED__;
+    border: 1px solid __CARD_BORDER__;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 7px 20px;
+    font-size: 13px;
+    font-weight: 500;
+}
+QPushButton#TabButton:hover { color: __TEXT__; }
+QPushButton#TabButton:checked {
+    background: __NAV_CHECKED_BG__;
+    color: __PRIMARY__;
+    border-color: __PRIMARY__;
+    font-weight: 600;
+}
+QTableWidget#VersionsTable {
+    background: __INPUT_BG__;
+    color: __TEXT__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 6px;
+    gridline-color: __CARD_BORDER__;
+    font-size: 12px;
+    outline: 0;
+    alternate-background-color: __CARD_BG__;
+}
+QTableWidget#VersionsTable::item {
+    padding: 4px 8px;
+    border: none;
+}
+QTableWidget#VersionsTable::item:selected {
+    background: __NAV_CHECKED_BG__;
+    color: __PRIMARY__;
+}
+QHeaderView::section {
+    background: __BTN_BG__;
+    color: __MUTED__;
+    border: none;
+    border-bottom: 1px solid __CARD_BORDER__;
+    padding: 8px 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QTableCornerButton::section { background: __BTN_BG__; border: none; }
 """
 
 
