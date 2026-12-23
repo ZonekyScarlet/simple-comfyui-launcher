@@ -4,10 +4,11 @@
 
 ## 状态
 
-- 当前阶段：P0 骨架（目录、配置、git 仓库）
-- 版本：见 `version.py`
-- 实施方案：[`docs/实施方案_v1.md`](docs/实施方案_v1.md)
+- 当前阶段：P3/P4/P5 完成（高级设置/皮肤/插件/模型/版本页 + 更新接口 + 单 exe 打包）
+- 版本：见 `version.py`（0.3.0）
+- 文档：[`docs/实施方案_v1.md`](docs/实施方案_v1.md)、[`docs/CLI与诊断约定.md`](docs/CLI与诊断约定.md)
 - 报错约定：失败时写 `<ComfyUI 根目录>/launcher_error.json`，成功即删
+- 打包产物：`dist/ComfyUI启动器.exe`（单文件，约 48 MB）
 
 ## 快速开始（开发）
 
@@ -39,6 +40,19 @@ docs/                   # 实施方案与约定
 - 主源：GitHub Releases `simple-comfyui-launcher`（公开仓库）
 - 备源：gh-proxy 加速地址
 - 启动器只认 manifest JSON：`version / min_supported / url / sha256 / notes / force`
+
+## 打包（单 exe）
+
+```bat
+build.bat
+:: 或
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean packaging\launcher.spec
+.venv\Scripts\python.exe tools\hash_exe.py
+```
+
+- 产物：`dist\ComfyUI启动器.exe`（PyInstaller onefile、无控制台、图标与 Logo 内置）
+- 打包后用 `ComfyUI启动器.exe start|status|stop` 走 CLI；直接双击走图形界面
+- 发布新版本：打 tag → 上传 exe 与 `update.json` 到 GitHub Releases → 更新 manifest
 
 ## Git 约定
 

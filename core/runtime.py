@@ -34,6 +34,19 @@ PREC_MODES = [
     ("fp8", "FP8"),
 ]
 
+# 采样预览方式：auto 不传参（跟随 ComfyUI 默认）
+PREVIEW_MODES = [
+    ("auto", "自动（推荐）"),
+    ("none", "关闭"),
+    ("taesd", "快速（TAESD）"),
+]
+
+_PREVIEW_FLAGS = {
+    "auto": [],
+    "none": ["--preview-method", "none"],
+    "taesd": ["--preview-method", "taesd"],
+}
+
 _VRAM_FLAG_LABEL = {
     "": "normalvram（默认）",
     "--highvram": "highvram",
@@ -126,6 +139,20 @@ def resolve_prec(cfg: dict) -> str:
     }.get(mode, "")
 
 
+def resolve_preview(cfg: dict) -> list[str]:
+    """采样预览参数：auto 不传参；none -> --preview-method none；taesd -> --preview-method taesd。"""
+    mode = str(cfg.get("defaults", {}).get("preview_method", "auto") or "auto").strip().lower()
+    return list(_PREVIEW_FLAGS.get(mode, []))
+
+
+def resolve_gpu_args(cfg: dict) -> list[str]:
+    """GPU 选择：仅 cpu 追加 --cpu；auto / 显卡索引只记录，不改多卡环境变量。"""
+    dev = str(cfg.get("defaults", {}).get("gpu_device", "auto") or "auto").strip().lower()
+    if dev == "cpu":
+        return ["--cpu"]
+    return []
+
+
 def split_extra(extra: str) -> list[str]:
     extra = (extra or "").strip()
     if not extra:
@@ -143,10 +170,12 @@ def build_args(cfg: dict, gpu: dict | None = None) -> list[str]:
     args = ["-s", "ComfyUI/main.py", "--port", str(port)]
     if listen:
         args += ["--listen", listen]
+    args += resolve_gpu_args(cfg)
     for flag in (resolve_vram(cfg, gpu), resolve_cross(cfg), resolve_prec(cfg)):
         if flag:
             args.append(flag)
     args += split_extra(d.get("extra_args", ""))
+    args += resolve_preview(cfg)
     return args
 
 

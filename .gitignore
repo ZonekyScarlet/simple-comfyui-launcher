@@ -9,6 +9,7 @@ venv/
 build/
 dist/
 *.spec
+!packaging/launcher.spec
 
 # 运行期数据（启动器写到 ComfyUI 根目录 _launcher 下）
 _launcher/

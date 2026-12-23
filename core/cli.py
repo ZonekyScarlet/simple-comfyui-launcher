@@ -26,8 +26,30 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 USAGE = "用法: main.py start | status | stop | --daemon"
 
 
+def _ensure_stdio() -> None:
+    """窗口化 exe 从命令行调用时，尽量附着父控制台并恢复 stdout/stderr。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.kernel32.AttachConsole(-1)
+    except Exception:
+        pass
+    try:
+        if sys.stdout is None:
+            sys.stdout = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+        if sys.stderr is None:
+            sys.stderr = open("CONOUT$", "w", encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
 def _out(data: dict) -> None:
-    print(json.dumps(data, ensure_ascii=False))
+    try:
+        if sys.stdout:
+            print(json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
 
 
 def _port_open(port: int) -> bool:
@@ -212,6 +234,7 @@ def daemon(cfg: dict) -> int:
 
 
 def run(argv: list[str]) -> int:
+    _ensure_stdio()
     args = [a for a in argv if a.lower() != "cli"]
     if not args:
         print(USAGE)
