@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from core import gitops
+from core import branding, gitops
 
 TITLE = "插件管理"
 ORDER = 2
@@ -315,14 +315,18 @@ def register(app, panel) -> None:
 
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
+        pal = branding.palette_for(branding.theme_key(app.config))
         name_lbl = QLabel(plugin["name"])
         name_lbl.setObjectName("H2")
         name_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        if plugin["disabled"]:
+            name_lbl.setStyleSheet(f"color: {pal['muted']};")
         name_row.addWidget(name_lbl)
         if plugin["disabled"]:
             tag = QLabel("已禁用")
             tag.setStyleSheet(
-                "color: #e1921b; background: #2a2318; border: 1px solid #4a3a1a;"
+                f"color: {pal['muted']}; background: {pal['btn_bg']};"
+                f" border: 1px solid {pal['card_border']};"
                 " border-radius: 4px; padding: 1px 6px; font-size: 11px;"
             )
             name_row.addWidget(tag)
@@ -330,8 +334,10 @@ def register(app, panel) -> None:
         left.addLayout(name_row)
 
         status_item = QLabel(plugin["status"])
+        tone = _TONE_COLOR.get(plugin["tone"], _TONE_COLOR["muted"])
+        status_color = pal["muted"] if plugin["disabled"] else tone
         status_item.setStyleSheet(
-            f"color: {_TONE_COLOR.get(plugin['tone'], _TONE_COLOR['muted'])};"
+            f"color: {status_color};"
             " font-size: 12px; background: transparent; border: none;"
         )
         status_item.setWordWrap(True)
