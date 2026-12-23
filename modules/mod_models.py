@@ -25,10 +25,9 @@ ORDER = 3
 # 显示的模型类别（与 ComfyUI/models 下子目录同名）
 MODEL_CATEGORIES = [
     "checkpoints", "loras", "vae", "controlnet", "upscale_models",
-    "embeddings", "clip", "clip_vision", "unet", "diffusion_models",
 ]
-# 「添加已有模型」可选的目标类别
-ADD_CATEGORIES = ["checkpoints", "loras", "vae", "controlnet", "upscale_models", "embeddings"]
+# 「添加已有模型」可选的目标类别（与上方保持一致）
+ADD_CATEGORIES = ["checkpoints", "loras", "vae", "controlnet", "upscale_models"]
 
 _MAX_FILES = 8000
 _MAX_DEPTH = 4
