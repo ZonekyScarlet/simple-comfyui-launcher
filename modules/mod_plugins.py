@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
+import os
 import queue
 import re
 import shutil
@@ -72,8 +74,27 @@ class _Bg:
 
 # ---------------- 后台线程里的纯函数 ----------------
 
+def _read_remote_url(path: Path) -> str | None:
+    """直接读 .git/config 里的 origin.url（纯文件读取，不起子进程）；读不到返回 None。"""
+    try:
+        cfg_file = path / ".git" / "config"
+        if not cfg_file.is_file():
+            return None
+        text = cfg_file.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'\[remote\s+"origin"\][^\[]*?^\s*url\s*=\s*(.+?)\s*$', text, re.M)
+        if m:
+            return m.group(1).strip()
+        return ""
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _probe_plugin(path: Path, git_exe: str) -> dict:
-    """探测单个插件目录的 git 状态，返回展示用摘要。"""
+    """探测单个插件目录的 git 状态，返回展示用摘要。
+
+    加速要点：每个插件只起 1 个 git 子进程（status --porcelain=v2 --branch 一次拿到
+    上游分支、领先/落后数量、是否有本地修改），远端地址直接读 .git/config。
+    """
     try:
         if not gitops.is_repo(path):
             return {
@@ -82,9 +103,28 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
                 "tone": "muted",
                 "detail": f"本地目录：{path}",
             }
-        url = gitops.remote_url(path, git_exe=git_exe)
-        up = gitops.upstream_info(path, git_exe=git_exe)
-        dirty = bool(gitops.status_porcelain(path, git_exe=git_exe))
+        url = _read_remote_url(path)
+        if url is None:
+            url = gitops.remote_url(path, git_exe=git_exe)
+
+        rc_st, out_st = gitops.run_git(
+            ["status", "--porcelain=v2", "--branch", "--untracked-files=no"],
+            path, timeout=12, git_exe=git_exe,
+        )
+        upstream = ""
+        ahead = behind = None
+        dirty = False
+        if rc_st == 0:
+            for line in out_st.splitlines():
+                if line.startswith("# branch.upstream "):
+                    upstream = line[len("# branch.upstream "):].strip()
+                elif line.startswith("# branch.ab "):
+                    m = re.match(r"# branch\.ab \+(\d+) -(\d+)", line)
+                    if m:
+                        ahead, behind = int(m.group(1)), int(m.group(2))
+                elif line and not line.startswith("#"):
+                    dirty = True
+        up = {"upstream": upstream, "ahead": ahead or 0, "behind": behind or 0} if (upstream and ahead is not None) else None
 
         if up is None:
             if url:
@@ -121,7 +161,11 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
 
 
 def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
-    """扫描 custom_nodes：忽略 __pycache__ 和以 "." 开头的目录，识别 .disabled 后缀。"""
+    """扫描 custom_nodes：忽略 __pycache__ 和以 "." 开头的目录，识别 .disabled 后缀。
+
+    每个 git 插件要跑 3 个 git 子进程，69 个插件串行约 14 秒；
+    这里用线程池并发探测（Windows 上主要是进程创建等待），通常 2-3 秒完成。
+    """
     rows: list[dict] = []
     try:
         if not custom_dir.is_dir():
@@ -129,6 +173,7 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
         entries = list(custom_dir.iterdir())
     except Exception:  # noqa: BLE001
         return rows
+    targets: list[tuple[Path, str, bool, str]] = []
     for p in entries:
         try:
             if not p.is_dir():
@@ -140,16 +185,36 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
             base = dir_name[: -len(".disabled")] if disabled else dir_name
             if not base or base.startswith("."):
                 continue
-            info = _probe_plugin(p, git_exe)
-            info.update({
-                "name": base,
-                "dir_name": dir_name,
-                "path": str(p),
-                "disabled": disabled,
-            })
-            rows.append(info)
+            targets.append((p, base, disabled, dir_name))
         except Exception:  # noqa: BLE001
             continue
+
+    def _work(item):
+        p, base, disabled, dir_name = item
+        try:
+            info = _probe_plugin(p, git_exe)
+        except Exception:  # noqa: BLE001
+            info = {
+                "is_git": False,
+                "status": "非 git 目录",
+                "tone": "muted",
+                "detail": f"本地目录：{p}",
+            }
+        info.update({
+            "name": base,
+            "dir_name": dir_name,
+            "path": str(p),
+            "disabled": disabled,
+        })
+        return info
+
+    if targets:
+        workers = min(12, max(2, (os.cpu_count() or 4)))
+        try:
+            with cf.ThreadPoolExecutor(max_workers=workers) as pool:
+                rows = list(pool.map(_work, targets))
+        except Exception:  # noqa: BLE001
+            rows = [_work(t) for t in targets]
     rows.sort(key=lambda r: (r["name"].lower(), r["disabled"]))
     return rows
 
