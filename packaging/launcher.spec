@@ -11,6 +11,7 @@ hidden_imports = [
     "modules.mod_versions",
     "modules.mod_skins",
     "modules.mod_advanced",
+    "modules.mod_sync",
     "core.cli",
     "core.diag",
     "core.updater",

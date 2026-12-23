@@ -35,12 +35,21 @@
     "check_on_start": true,
     "channel": "stable"
   },
+  "sync": {
+    "remote_url": "https://github.com/ZonekyScarlet/simple-comfyui-launcher.git",
+    "branch": "sync",
+    "local_dir": "D:\\Comfyui启动器项目\\.sync-repo",
+    "feed_url": "https://raw.githubusercontent.com/ZonekyScarlet/simple-comfyui-launcher/sync/snapshot.json",
+    "feed_url_fallback": "https://gh-proxy.com/https://raw.githubusercontent.com/ZonekyScarlet/simple-comfyui-launcher/sync/snapshot.json",
+    "auto_check": true
+  },
   "modules": {
     "mod_launch": true,
     "mod_plugins": true,
     "mod_models": true,
     "mod_versions": true,
     "mod_skins": true,
-    "mod_advanced": true
+    "mod_advanced": true,
+    "mod_sync": true
   }
 }
