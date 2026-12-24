@@ -1,9 +1,8 @@
-"""插件管理：扫描 custom_nodes，支持更新、启用/禁用、卸载与按 Git 地址安装。
+"""插件管理：小珠光风格五段式布局（顶栏 / 统计卡 / 筛选 / 批量操作条 / 八列表格）。
 
-规则：
-- 耗时操作（扫描、更新、安装、卸载）全部在后台线程执行，结果经队列交回主线程 QTimer 处理，
-  不跨线程操作任何控件；
-- 面向不懂代码的学生：报错只给中文友好提示，不展示 traceback / 原始命令输出。
+保留全部原有能力：刷新、安装新扩展、检查更新、更新全部、单个与批量更新、
+启用/禁用、卸载（移到回收目录）。耗时操作全部在后台线程执行，结果经 Bg 交回主线程；
+面向不懂代码的学生：报错只给中文友好提示，不展示 traceback / 原始命令输出。
 """
 from __future__ import annotations
 
@@ -15,9 +14,11 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
+    QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from core import branding, gitops, ui
@@ -56,14 +57,13 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
 
     加速要点：每个插件只起 2 个 git 子进程（status --porcelain=v2 --branch 拿上游与
     修改状态，log -1 拿作者最后提交日期），远端地址直接读 .git/config。
+    远端日期仅在用户点「检查更新」时单独查询，不进入常规扫描。
     """
     try:
         if not gitops.is_repo(path):
             return {
-                "is_git": False,
-                "status": "非 git 目录",
-                "tone": "muted",
-                "updated": "",
+                "is_git": False, "status": "非 git 目录", "tone": "muted",
+                "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
                 "detail": f"本地目录：{path}",
             }
         url = _read_remote_url(path)
@@ -90,10 +90,7 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
         up = {"upstream": upstream, "ahead": ahead or 0, "behind": behind or 0} if (upstream and ahead is not None) else None
 
         if up is None:
-            if url:
-                status = "git · 尚未获取远程信息"
-            else:
-                status = "git · 本地仓库（未关联远程）"
+            status = "git · 尚未获取远程信息" if url else "git · 本地仓库（未关联远程）"
             tone = "muted"
         elif up.get("behind", 0) > 0:
             status = "git · 有更新可拉取"
@@ -118,14 +115,15 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
             "status": status,
             "tone": tone,
             "updated": updated,
+            "behind": up.get("behind", 0) if up else 0,
+            "upstream": up.get("upstream", "") if up else "",
+            "remote_updated": "",
             "detail": url if url else f"本地目录：{path}",
         }
     except Exception:  # noqa: BLE001
         return {
-            "is_git": False,
-            "status": "非 git 目录",
-            "tone": "muted",
-            "updated": "",
+            "is_git": False, "status": "非 git 目录", "tone": "muted",
+            "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
             "detail": f"本地目录：{path}",
         }
 
@@ -165,10 +163,8 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
             info = _probe_plugin(p, git_exe)
         except Exception:  # noqa: BLE001
             info = {
-                "is_git": False,
-                "status": "非 git 目录",
-                "tone": "muted",
-                "updated": "",
+                "is_git": False, "status": "非 git 目录", "tone": "muted",
+                "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
                 "detail": f"本地目录：{p}",
             }
         info.update({
@@ -188,6 +184,20 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
             rows = [_work(t) for t in targets]
     rows.sort(key=lambda r: (r["name"].lower(), r["disabled"]))
     return rows
+
+
+def _probe_remote_date(path: Path, upstream: str, git_exe: str) -> str:
+    """读取插件远端分支的最后作者日期（YYYY-MM-DD），仅在点「检查更新」时调用。"""
+    if not upstream:
+        return ""
+    try:
+        rc, out = gitops.run_git(
+            ["log", "-1", "--date=format-local:%Y-%m-%d", "--pretty=format:%ad", upstream],
+            path, timeout=12, git_exe=git_exe,
+        )
+        return out.strip()[:10] if (rc == 0 and out.strip()) else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _repo_name(url: str) -> str:
@@ -210,11 +220,22 @@ def _do_update(path: str, git_exe: str) -> dict:
     return {"rc": rc, "out": out}
 
 
+def _do_update_many(items: list[tuple[str, str]], git_exe: str) -> dict:
+    """串行更新多个插件（避免并发 git 操作冲突），返回成功与失败名单。"""
+    ok, failed = [], []
+    for name, path in items:
+        try:
+            res = _do_update(path, git_exe)
+        except Exception:  # noqa: BLE001
+            res = {"rc": 1, "out": ""}
+        (ok if res.get("rc") == 0 else failed).append(name)
+    return {"ok": ok, "failed": failed}
+
+
 def _do_install(url: str, dest: Path, git_exe: str) -> dict:
     rc, out = gitops.clone(url, dest, depth=1, timeout=300, git_exe=git_exe)
     if rc == 0 and dest.exists():
         return {"ok": True}
-    # 清理失败留下的不完整目录
     try:
         if dest.exists():
             shutil.rmtree(dest, ignore_errors=True)
@@ -239,80 +260,251 @@ def _do_uninstall(src: Path, name: str, trash_dir: Path) -> dict:
         return {"ok": False, "msg": "卸载失败，可能正被 ComfyUI 占用，请先停止 ComfyUI 后重试。"}
 
 
+def _do_uninstall_many(items: list[tuple[str, str]], trash_dir: Path) -> dict:
+    ok, failed = [], []
+    for name, path in items:
+        res = _do_uninstall(Path(path), name, trash_dir)
+        (ok if res.get("ok") else failed).append(name)
+    return {"ok": ok, "failed": failed}
+
+
 # ---------------- 页面 ----------------
 
 def register(app, panel) -> None:
     lay = panel.layout()
+    lay.setContentsMargins(0, 0, 0, 10)
+    lay.setSpacing(12)
     cfg = app.config
     d = cfg.get("defaults", {}) or {}
     root = Path(str(d.get("comfyui_root", "") or ""))
     custom_dir = root / "ComfyUI" / "custom_nodes"
     trash_dir = root / "_launcher" / "trash"
     port = int(d.get("port", 8188) or 8188)
+    pal = branding.palette_for(branding.theme_key(cfg))
 
-    # ---------- 标题区 ----------
+    # ---------- 1. 顶栏：标题 + 主操作 ----------
+    titlebar = QHBoxLayout()
+    titlebar.setSpacing(10)
+    title_v = QVBoxLayout()
+    title_v.setSpacing(2)
+    title_v.setContentsMargins(0, 0, 0, 0)
     head = QLabel("插件管理")
     head.setObjectName("PageTitle")
-    lay.addWidget(head)
-    sub = QLabel("管理 ComfyUI 扩展节点，操作在后台进行")
+    sub = QLabel("已安装 custom_nodes，支持勾选后批量操作")
     sub.setObjectName("PageSub")
-    lay.addWidget(sub)
-    hint = QLabel("若国内网络拉取或更新失败，可先在「高级设置」中配置镜像；遇到报错不用紧张，助手会协助处理。")
-    hint.setObjectName("Muted")
-    hint.setWordWrap(True)
-    lay.addWidget(hint)
+    title_v.addWidget(head)
+    title_v.addWidget(sub)
+    titlebar.addLayout(title_v)
+    titlebar.addStretch(1)
 
-    # ---------- 工具行 ----------
-    tool_row = QHBoxLayout()
-    tool_row.setSpacing(8)
-    refresh_btn = QPushButton("刷新")
-    refresh_btn.setCursor(Qt.PointingHandCursor)
+    refresh_btn = QPushButton("刷新列表")
     install_btn = QPushButton("安装新扩展…")
-    install_btn.setCursor(Qt.PointingHandCursor)
     install_btn.setToolTip("输入扩展的 Git 仓库地址，自动下载到 custom_nodes")
-    tool_row.addWidget(refresh_btn)
-    tool_row.addWidget(install_btn)
-    tool_row.addStretch(1)
+    check_btn = QPushButton("检查更新")
+    check_btn.setToolTip("读取各插件远端分支的最新日期，可更新项会排到前面")
+    update_all_btn = QPushButton("更新全部")
+    update_all_btn.setToolTip("更新所有有更新的 git 插件（不会改动模型和工作流）")
+    update_all_btn.setStyleSheet(
+        f"background: {pal['primary']}; color: {pal['primary_text']};"
+        " border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600;"
+    )
+    for b in (refresh_btn, install_btn, check_btn, update_all_btn):
+        b.setCursor(Qt.PointingHandCursor)
+        titlebar.addWidget(b)
+    lay.addLayout(titlebar)
+
+    # ---------- 2. 四张统计卡 ----------
+    stat_row = QHBoxLayout()
+    stat_row.setSpacing(12)
+
+    def _stat_card(label: str, accent: str) -> QLabel:
+        card = QFrame()
+        card.setObjectName("PluginStatCard")
+        v = QVBoxLayout(card)
+        v.setContentsMargins(14, 10, 14, 10)
+        v.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background: {accent}; border-radius: 4px;")
+        lbl = QLabel(label)
+        lbl.setObjectName("PluginStatLabel")
+        top.addWidget(dot)
+        top.addWidget(lbl)
+        top.addStretch(1)
+        v.addLayout(top)
+        val = QLabel("0")
+        val.setObjectName("PluginStatValue")
+        val.setStyleSheet(f"color: {accent}; font-size: 22px; font-weight: 700;")
+        v.addWidget(val)
+        stat_row.addWidget(card, 1)
+        return val
+
+    stat_total = _stat_card("插件总数", pal["primary"])
+    stat_outdated = _stat_card("可更新", "#e1921b")
+    stat_enabled = _stat_card("已启用", "#00b783")
+    stat_disabled = _stat_card("已禁用", pal["muted"])
+    lay.addLayout(stat_row)
+
+    # ---------- 3. 筛选栏：Tab + 搜索 ----------
+    filter_row = QHBoxLayout()
+    filter_row.setSpacing(12)
+    tab_container = QWidget()
+    tab_container.setObjectName("PluginFilterTabs")
+    tab_l = QHBoxLayout(tab_container)
+    tab_l.setContentsMargins(4, 0, 4, 0)
+    tab_l.setSpacing(4)
+    tab_btns: dict[str, QPushButton] = {}
+    for key, label in (
+        ("all", "全部"), ("git", "Git"), ("local", "本地"),
+        ("outdated", "可更新"), ("disabled", "已禁用"),
+    ):
+        b = QPushButton(label)
+        b.setCheckable(True)
+        b.setCursor(Qt.PointingHandCursor)
+        if key == "all":
+            b.setChecked(True)
+        b.clicked.connect(lambda checked=False, k=key: _set_filter(k))
+        tab_btns[key] = b
+        tab_l.addWidget(b)
+    tab_l.addStretch(1)
+    filter_row.addWidget(tab_container, 3)
+    search_edit = QLineEdit()
+    search_edit.setPlaceholderText("搜索插件名 / 版本…")
+    search_edit.setClearButtonEnabled(True)
+    search_edit.textChanged.connect(lambda _t: _render_filtered())
+    filter_row.addWidget(search_edit, 2)
+    lay.addLayout(filter_row)
+
+    # ---------- 4. 批量操作条 ----------
+    action_bar = QWidget()
+    action_bar.setObjectName("PluginActionBar")
+    action_bar.setFixedHeight(44)
+    ab = QHBoxLayout(action_bar)
+    ab.setContentsMargins(12, 5, 12, 5)
+    ab.setSpacing(8)
+    ab_hint = QLabel("勾选插件以显示批量操作")
+    ab_hint.setObjectName("Muted")
+    ab.addWidget(ab_hint)
+
+    ab_active = QWidget()
+    abl = QHBoxLayout(ab_active)
+    abl.setContentsMargins(0, 0, 0, 0)
+    abl.setSpacing(8)
+    ab_label = QLabel("已选中")
+    ab_label.setObjectName("Muted")
+    ab_count = QLabel("0")
+    ab_count.setStyleSheet(
+        f"background: {pal['primary']}; color: {pal['primary_text']};"
+        " border-radius: 8px; padding: 2px 10px; font-size: 12px; font-weight: 600;"
+    )
+    upd_sel_btn = QPushButton("更新选中")
+    ena_sel_btn = QPushButton("启用选中")
+    dis_sel_btn = QPushButton("禁用选中")
+    rem_sel_btn = QPushButton("卸载选中")
+    for b in (upd_sel_btn, ena_sel_btn, dis_sel_btn, rem_sel_btn):
+        b.setCursor(Qt.PointingHandCursor)
+        abl.addWidget(b)
+    abl.addWidget(ab_label)
+    abl.addWidget(ab_count)
+    abl.addStretch(1)
+    ab.addWidget(ab_active)
+    ab_active.hide()
+    lay.addWidget(action_bar)
+
+    # ---------- 5. 列表容器（七列表格） ----------
+    list_container = QWidget()
+    list_container.setObjectName("PluginListContainer")
+    lc = QVBoxLayout(list_container)
+    lc.setContentsMargins(0, 0, 0, 0)
+    lc.setSpacing(0)
+    table = QTableWidget(0, 8)
+    table.setObjectName("PluginTable")
+    table.setHorizontalHeaderLabels(["", "操作", "插件", "可更新", "版本", "远端日期", "类型", "状态"])
+    table.verticalHeader().setVisible(False)
+    table.verticalHeader().setDefaultSectionSize(40)
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setAlternatingRowColors(True)
+    table.setShowGrid(False)
+    table.setSortingEnabled(False)
+    table.setToolTip("勾选插件后可批量更新、启用/禁用或卸载；「版本」为本地当前版本日期")
+    hh = table.horizontalHeader()
+    hh.setHighlightSections(False)
+    hh.setSectionsMovable(False)
+    # 全部列允许拖动表头分隔线调整宽度，最后一列自动补满剩余空间
+    for col in range(8):
+        hh.setSectionResizeMode(col, QHeaderView.Interactive)
+    hh.setStretchLastSection(True)
+    table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+    table.setColumnWidth(0, 34)
+    table.setColumnWidth(1, 62)
+    table.setColumnWidth(2, 260)
+    table.setColumnWidth(3, 84)
+    table.setColumnWidth(4, 108)
+    table.setColumnWidth(5, 108)
+    table.setColumnWidth(6, 58)
+    table.setColumnWidth(7, 68)
+    lc.addWidget(table)
+    lay.addWidget(list_container, 1)
+
     status_lbl = QLabel("就绪")
     status_lbl.setObjectName("Muted")
-    status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-    tool_row.addWidget(status_lbl)
-    lay.addLayout(tool_row)
-
-    # ---------- 插件列表（滚动区） ----------
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    body = QWidget()
-    body.setObjectName("ScrollBody")
-    list_lay = QVBoxLayout(body)
-    list_lay.setContentsMargins(0, 0, 8, 0)
-    list_lay.setSpacing(10)
-    list_lay.addStretch(1)
-    scroll.setWidget(body)
-    lay.addWidget(scroll, 1)
+    lay.addWidget(status_lbl)
 
     bg = _Bg(panel)
-    # cards: [(plugin_dict, {"update": btn, "toggle": btn, "uninstall": btn})]
-    st: dict = {"busy": False, "rows": [], "cards": []}
+    st: dict = {
+        "busy": False, "rows": [], "filter": "all", "selected": set(),
+        "checked_updates": False, "row_btns": [],
+    }
 
     # ---------- 小工具 ----------
     def _set_status(text: str) -> None:
         status_lbl.setText(text)
 
+    def _restart_suffix() -> str:
+        return ui.restart_suffix(app, port)
+
+    def _set_filter(key: str) -> None:
+        st["filter"] = key
+        for k, b in tab_btns.items():
+            b.setChecked(k == key)
+        _render_filtered()
+
+    def _selected_rows() -> list[dict]:
+        return [r for r in st["rows"] if r["dir_name"] in st["selected"]]
+
     def _apply_buttons() -> None:
         busy = st["busy"]
-        refresh_btn.setEnabled(not busy)
-        install_btn.setEnabled(not busy)
-        for plugin, btns in st["cards"]:
-            btns["update"].setEnabled((not busy) and bool(plugin["is_git"]))
-            btns["toggle"].setEnabled(not busy)
-            btns["uninstall"].setEnabled(not busy)
+        for b in (refresh_btn, install_btn, check_btn, update_all_btn,
+                  upd_sel_btn, ena_sel_btn, dis_sel_btn, rem_sel_btn):
+            b.setEnabled(not busy)
+        for b in st.get("row_btns") or []:
+            try:
+                b.setEnabled(not busy)
+            except RuntimeError:
+                pass
+        sel = _selected_rows()
+        can_update = (not busy) and any(r["is_git"] for r in sel)
+        upd_sel_btn.setEnabled(can_update)
+        ena_sel_btn.setEnabled((not busy) and any(r["disabled"] for r in sel))
+        dis_sel_btn.setEnabled((not busy) and any(not r["disabled"] for r in sel))
+        rem_sel_btn.setEnabled((not busy) and bool(sel))
+        update_all_btn.setEnabled(
+            (not busy) and any(r["is_git"] and r.get("behind", 0) > 0 for r in st["rows"])
+        )
+
+    def _update_action_bar() -> None:
+        sel = _selected_rows()
+        ab_hint.setVisible(not sel)
+        ab_active.setVisible(bool(sel))
+        ab_count.setText(str(len(sel)))
+        _apply_buttons()
 
     def _set_busy(text: str) -> None:
         # 先主动清除焦点，避免禁用当前按钮时 Qt 把焦点甩到左侧导航，
-        # 导致 QScrollArea 的焦点跟随机制把列表滚动到最底部。
+        # 导致 QScrollArea / 表格的焦点跟随机制改变浏览位置。
         fw = app.focusWidget()
         if fw is not None and panel.isAncestorOf(fw):
             fw.clearFocus()
@@ -320,135 +512,115 @@ def register(app, panel) -> None:
         _set_status(text)
         _apply_buttons()
 
-    def _restart_suffix() -> str:
-        return ui.restart_suffix(app, port)
-
-    # ---------- 列表渲染（仅主线程） ----------
-    def _clear_list() -> None:
-        st["cards"] = []
-        while list_lay.count():
-            item = list_lay.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-
-    def _make_card(plugin: dict):
-        card = QFrame()
-        card.setObjectName("Card")
-        h = QHBoxLayout(card)
-        h.setContentsMargins(16, 12, 16, 12)
-        h.setSpacing(12)
-
-        left = QVBoxLayout()
-        left.setSpacing(4)
-
-        name_row = QHBoxLayout()
-        name_row.setSpacing(8)
-        pal = branding.palette_for(branding.theme_key(app.config))
-        name_lbl = QLabel(plugin["name"])
-        name_lbl.setObjectName("H2")
-        name_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        if plugin["disabled"]:
-            name_lbl.setStyleSheet(f"color: {pal['muted']};")
-        name_row.addWidget(name_lbl)
-        if plugin["disabled"]:
-            tag = QLabel("已禁用")
-            tag.setStyleSheet(
-                f"color: {pal['muted']}; background: {pal['btn_bg']};"
-                f" border: 1px solid {pal['card_border']};"
-                " border-radius: 4px; padding: 1px 6px; font-size: 11px;"
-            )
-            name_row.addWidget(tag)
-        name_row.addStretch(1)
-        left.addLayout(name_row)
-
-        status_item = QLabel(plugin["status"])
-        tone = _TONE_COLOR.get(plugin["tone"], _TONE_COLOR["muted"])
-        status_color = pal["muted"] if plugin["disabled"] else tone
-        status_item.setStyleSheet(
-            f"color: {status_color};"
-            " font-size: 12px; background: transparent; border: none;"
-        )
-        status_item.setWordWrap(True)
-        status_item.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        left.addWidget(status_item)
-
-        updated = str(plugin.get("updated") or "")
-        if updated:
-            upd_lbl = QLabel(f"作者更新：{updated}")
-            upd_lbl.setStyleSheet(
-                f"color: {pal['muted']}; font-size: 11px;"
-                " background: transparent; border: none;"
-            )
-            left.addWidget(upd_lbl)
-
-        detail = QLabel(plugin["detail"])
-        detail.setObjectName("Muted")
-        detail.setWordWrap(True)
-        detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        detail.setToolTip(plugin["path"])
-        left.addWidget(detail)
-        h.addLayout(left, 1)
-
-        upd_btn = QPushButton("更新")
-        upd_btn.setCursor(Qt.PointingHandCursor)
-        upd_btn.setToolTip("拉取该插件的最新代码（不会改动你的模型和工作流）")
-        tog_btn = QPushButton("禁用" if not plugin["disabled"] else "启用")
-        tog_btn.setCursor(Qt.PointingHandCursor)
-        if plugin["disabled"]:
-            tog_btn.setToolTip("去掉 .disabled 后缀，重启 ComfyUI 后恢复加载")
-        else:
-            tog_btn.setToolTip("改名加上 .disabled 后缀，重启 ComfyUI 后不再加载")
-        rem_btn = QPushButton("卸载")
-        rem_btn.setCursor(Qt.PointingHandCursor)
-        rem_btn.setToolTip("移到启动器的回收目录，不会直接永久删除")
-
-        btn_box = QWidget()
-        btn_row = QHBoxLayout(btn_box)
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(6)
-        btn_row.addWidget(upd_btn)
-        btn_row.addWidget(tog_btn)
-        btn_row.addWidget(rem_btn)
-        h.addWidget(btn_box, 0, Qt.AlignVCenter)
-
-        btns = {"update": upd_btn, "toggle": tog_btn, "uninstall": rem_btn}
-        upd_btn.clicked.connect(lambda checked=False, p=plugin: _on_update(p))
-        tog_btn.clicked.connect(lambda checked=False, p=plugin: _on_toggle(p))
-        rem_btn.clicked.connect(lambda checked=False, p=plugin: _on_uninstall(p))
-        return card, btns
-
-    def _render(rows: list[dict], notice: str | None) -> None:
-        # 重建卡片前保存滚动位置，重建后恢复，避免列表重建改变浏览位置。
-        vbar = scroll.verticalScrollBar()
+    # ---------- 表格渲染（仅主线程） ----------
+    def _render_filtered() -> None:
+        vbar = table.verticalScrollBar()
         keep_scroll = vbar.value()
-        _clear_list()
-        st["rows"] = rows
-        cards = []
-        for plugin in rows:
-            card, btns = _make_card(plugin)
-            list_lay.addWidget(card)
-            cards.append((plugin, btns))
-        st["cards"] = cards
-        if not rows:
-            try:
-                dir_ok = custom_dir.is_dir()
-            except Exception:  # noqa: BLE001
-                dir_ok = False
-            if not dir_ok:
-                empty_text = "未找到插件目录（ComfyUI\\custom_nodes）。请确认整合包路径是否正确，或请助手协助处理。"
+        rows = st["rows"]
+        st["selected"].intersection_update(r["dir_name"] for r in rows)
+        stat_total.setText(str(len(rows)))
+        stat_outdated.setText(str(sum(1 for r in rows if r.get("behind", 0) > 0)))
+        stat_enabled.setText(str(sum(1 for r in rows if not r["disabled"])))
+        stat_disabled.setText(str(sum(1 for r in rows if r["disabled"])))
+
+        key = st["filter"]
+        kw = search_edit.text().strip().lower()
+        visible = []
+        for r in rows:
+            if key == "git" and not r["is_git"]:
+                continue
+            if key == "local" and r["is_git"]:
+                continue
+            if key == "outdated" and not (r.get("behind", 0) > 0):
+                continue
+            if key == "disabled" and not r["disabled"]:
+                continue
+            if kw and kw not in " ".join((
+                r["name"], r.get("updated") or "", r.get("detail") or "",
+                r.get("status") or "",
+            )).lower():
+                continue
+            visible.append(r)
+        # 有更新的插件排到前面（与「检查更新」口径一致）
+        if st["checked_updates"]:
+            visible.sort(key=lambda r: (-(r.get("behind", 0) > 0), r["name"].lower()))
+
+        table.blockSignals(True)
+        st["row_btns"] = []
+        table.setRowCount(0)
+        table.setRowCount(len(visible))
+        for row_i, r in enumerate(visible):
+            c0 = QTableWidgetItem()
+            c0.setFlags(c0.flags() | Qt.ItemIsUserCheckable)
+            c0.setCheckState(Qt.Checked if r["dir_name"] in st["selected"] else Qt.Unchecked)
+            c0.setData(Qt.UserRole, r["dir_name"])
+            table.setItem(row_i, 0, c0)
+
+            if r["is_git"] and r.get("behind", 0) > 0:
+                ubtn = QPushButton("更新")
+                ubtn.setObjectName("RowUpdateBtn")
+                ubtn.setCursor(Qt.PointingHandCursor)
+                ubtn.setFixedHeight(24)
+                ubtn.setEnabled(not st["busy"])
+                ubtn.setToolTip(f"更新 {r['name']}")
+                ubtn.clicked.connect(lambda checked=False, row=r: _on_update_one(row))
+                holder = QWidget()
+                hl = QHBoxLayout(holder)
+                hl.setContentsMargins(0, 0, 0, 0)
+                hl.setAlignment(Qt.AlignCenter)
+                hl.addWidget(ubtn)
+                holder.setStyleSheet("background: transparent; border: none;")
+                table.setCellWidget(row_i, 1, holder)
+                st["row_btns"].append(ubtn)
+
+            c1 = QTableWidgetItem(r["name"])
+            f = c1.font()
+            f.setBold(True)
+            c1.setFont(f)
+            if r["disabled"]:
+                c1.setForeground(QColor(pal["muted"]))
+            c1.setToolTip(f"{r['status']}\n{r['path']}")
+            table.setItem(row_i, 2, c1)
+
+            if not r["is_git"]:
+                badge, badge_color = "未检查", pal["muted"]
+            elif r.get("behind", 0) > 0:
+                badge, badge_color = "有更新", "#e1921b"
+            elif r.get("behind", 0) == 0 and r.get("upstream"):
+                badge, badge_color = "已是最新", "#00b783"
             else:
-                empty_text = "还没有安装任何插件。点击上方「安装新扩展…」，输入 Git 仓库地址即可安装。"
-            empty = QLabel(empty_text)
-            empty.setObjectName("Muted")
-            empty.setWordWrap(True)
-            list_lay.addWidget(empty)
-        list_lay.addStretch(1)
-        _apply_buttons()
+                badge, badge_color = "未检查", pal["muted"]
+            c2 = QTableWidgetItem(badge)
+            c2.setForeground(QColor(badge_color))
+            c2.setToolTip(r["status"])
+            table.setItem(row_i, 3, c2)
+
+            c3 = QTableWidgetItem(r.get("updated") or "-")
+            table.setItem(row_i, 4, c3)
+            c4 = QTableWidgetItem(r.get("remote_updated") or "-")
+            table.setItem(row_i, 5, c4)
+            c5 = QTableWidgetItem("Git" if r["is_git"] else "本地")
+            table.setItem(row_i, 6, c5)
+            c6 = QTableWidgetItem("已禁用" if r["disabled"] else "启用")
+            table.setItem(row_i, 7, c6)
+        table.blockSignals(False)
+        _update_action_bar()
         if keep_scroll > 0:
             vbar.setValue(min(keep_scroll, vbar.maximum()))
-        if not st["busy"]:
-            _set_status(notice if notice is not None else "就绪")
+
+    table.itemChanged.connect(lambda item: (
+        _sync_selection(item) if item.column() == 0 else None
+    ))
+
+    def _sync_selection(item: QTableWidgetItem) -> None:
+        target = item.data(Qt.UserRole)
+        if not target:
+            return
+        if item.checkState() == Qt.Checked:
+            st["selected"].add(target)
+        else:
+            st["selected"].discard(target)
+        _update_action_bar()
 
     def _rescan(notice: str | None = None) -> None:
         if st["busy"]:
@@ -457,124 +629,175 @@ def register(app, panel) -> None:
         git_exe = gitops.find_git(cfg)
         bg.run(
             lambda: _collect_plugins(custom_dir, git_exe),
-            lambda rows: _render(rows, notice),
-            lambda err: _render([], "读取插件列表失败，请稍后重试或请助手协助处理"),
+            lambda rows: _finish_scan(rows, notice),
+            lambda err: _finish_scan([], "读取插件列表失败，请稍后重试或请助手协助处理"),
         )
 
-    # ---------- 更新 ----------
-    def _on_update(plugin: dict) -> None:
-        if st["busy"] or not plugin["is_git"]:
-            return
-        name = plugin["name"]
-        path = plugin["path"]
-        git_exe = gitops.find_git(cfg)
-        _set_busy(f"正在更新 {name}…")
-        bg.run(
-            lambda: _do_update(path, git_exe),
-            lambda res: _after_update(name, res),
-            lambda err: _after_update(name, {"rc": 1, "out": str(err)}),
-        )
-
-    def _after_update(name: str, res: dict) -> None:
+    def _finish_scan(rows: list[dict], notice: str | None) -> None:
         st["busy"] = False
-        if res.get("rc") == 0:
-            _rescan(notice=f"{name} 已更新，{_restart_suffix()}")
-        else:
-            _set_status(f"{name} 更新失败")
-            _apply_buttons()
-            QMessageBox.warning(panel, "更新失败", f"{name} 更新失败，可能有冲突，请让助手处理。")
-            _rescan(notice=f"{name} 更新失败，请让助手处理")
+        st["rows"] = rows
+        # 保留已检查过的远端日期，避免刷新后远端日期列被清空
+        old = {r["dir_name"]: r.get("remote_updated") or "" for r in st["rows"]}
+        for r in rows:
+            if r.get("remote_updated"):
+                continue
+            prev = old.get(r["dir_name"])
+            if prev:
+                r["remote_updated"] = prev
+        st["checked_updates"] = st["checked_updates"] and any(
+            r.get("remote_updated") for r in rows
+        )
+        _render_filtered()
+        if not st["busy"]:
+            _set_status(notice if notice is not None else "就绪")
+
+    # ---------- 检查更新（查询远端日期） ----------
+    def _on_check_updates() -> None:
+        if st["busy"]:
+            return
+        targets = [
+            (r["dir_name"], Path(r["path"]), r.get("upstream") or "", gitops.find_git(cfg))
+            for r in st["rows"] if r["is_git"]
+        ]
+        if not targets:
+            _set_status("没有可检查的 git 插件")
+            return
+        _set_busy("正在检查插件更新…")
+
+        def _work():
+            def _one(t):
+                return t[0], _probe_remote_date(t[1], t[2], t[3])
+            with cf.ThreadPoolExecutor(max_workers=min(12, max(2, (os.cpu_count() or 4)))) as pool:
+                return dict(pool.map(_one, targets))
+
+        bg.run(_work, _after_check_updates, lambda err: _after_check_updates({}))
+
+    def _after_check_updates(dates: dict) -> None:
+        st["busy"] = False
+        by_name = {r["dir_name"]: r for r in st["rows"]}
+        checked = 0
+        for name, date in dates.items():
+            r = by_name.get(name)
+            if r is not None and date:
+                r["remote_updated"] = date
+                checked += 1
+        st["checked_updates"] = True
+        _render_filtered()
+        _set_status(f"已检查 {checked} 个插件的远端日期" if checked else "检查完成，暂无远端日期信息")
+
+    # ---------- 更新（单个 / 选中 / 全部） ----------
+    def _start_update(items: list[tuple[str, str]], label: str) -> None:
+        if st["busy"] or not items:
+            return
+        git_exe = gitops.find_git(cfg)
+        _set_busy(f"正在更新 {label}…")
+        bg.run(
+            lambda: _do_update_many(items, git_exe),
+            lambda res: _after_update_many(label, res),
+            lambda err: _after_update_many(label, {"ok": [], "failed": [n for n, _ in items]}),
+        )
+
+    def _after_update_many(label: str, res: dict) -> None:
+        st["busy"] = False
+        ok, failed = res.get("ok") or [], res.get("failed") or []
+        if failed:
+            QMessageBox.warning(
+                panel, "更新失败",
+                f"{label} 中有 {len(failed)} 个插件更新失败，可能有冲突，请让助手处理。",
+            )
+        notice = (f"{label} 已更新" if ok and not failed else
+                  f"{label} 更新失败，请让助手处理" if failed else "没有需要更新的插件")
+        if ok:
+            notice += f"，{_restart_suffix()}"
+        st["checked_updates"] = False
+        _rescan(notice=notice)
+
+    def _on_update_one(row: dict) -> None:
+        if st["busy"] or not row.get("is_git"):
+            return
+        _start_update([(row["name"], row["path"])], row["name"])
+
+    def _on_update_selected() -> None:
+        sel = _selected_rows()
+        items = [(r["name"], r["path"]) for r in sel if r["is_git"]]
+        _start_update(items, f"选中的 {len(items)} 个插件")
+
+    def _on_update_all() -> None:
+        items = [(r["name"], r["path"]) for r in st["rows"] if r["is_git"] and r.get("behind", 0) > 0]
+        _start_update(items, f"全部 {len(items)} 个可更新插件")
 
     # ---------- 启用 / 禁用（目录改名） ----------
-    def _on_toggle(plugin: dict) -> None:
+    def _on_toggle_selected(enable: bool) -> None:
         if st["busy"]:
             return
-        name = plugin["name"]
-        disabling = not plugin["disabled"]
-        if disabling:
-            title = "禁用插件"
-            text = f"确定禁用「{name}」吗？\n禁用后需重启 ComfyUI 生效，确定吗？"
-            dst_name = f"{name}.disabled"
-            action = "禁用"
-        else:
-            title = "启用插件"
-            text = f"确定重新启用「{name}」吗？\n启用后需重启 ComfyUI 生效，确定吗？"
-            dst_name = name
-            action = "启用"
-        ans = QMessageBox.question(panel, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        sel = _selected_rows()
+        action = "启用" if enable else "禁用"
+        targets = [r for r in sel if (r["disabled"] if enable else not r["disabled"])]
+        if not targets:
+            return
+        ans = QMessageBox.question(
+            panel, f"{action}插件",
+            f"确定{action}选中的 {len(targets)} 个插件吗？\n{action}后需重启 ComfyUI 生效，确定吗？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
         if ans != QMessageBox.Yes:
             return
-        src = custom_dir / plugin["dir_name"]
-        dst = custom_dir / dst_name
-        try:
-            if not src.exists():
-                QMessageBox.warning(panel, "操作失败", f"找不到插件目录「{plugin['dir_name']}」，可能已被移动或删除。")
-                _rescan(notice="就绪")
-                return
-            if dst.exists():
-                QMessageBox.warning(
-                    panel, "操作失败",
-                    f"目录中已存在同名文件夹「{dst_name}」，无法{action}。请让助手协助处理。",
-                )
-                _rescan(notice="就绪")
-                return
-            src.rename(dst)
-        except Exception:  # noqa: BLE001
+        failed = []
+        for r in targets:
+            src = custom_dir / r["dir_name"]
+            dst_name = r["name"] if enable else f"{r['name']}.disabled"
+            dst = custom_dir / dst_name
             try:
-                conflict = dst.exists()
+                if not src.exists() or dst.exists():
+                    failed.append(r["name"])
+                    continue
+                src.rename(dst)
             except Exception:  # noqa: BLE001
-                conflict = False
-            if conflict:
-                msg = f"目录中已存在同名文件夹「{dst_name}」，无法{action}，请让助手协助处理。"
-            else:
-                msg = "操作失败，可能正被 ComfyUI 占用，请先停止 ComfyUI 后重试。"
-            QMessageBox.warning(panel, "操作失败", msg)
-            _rescan(notice=f"{name} {action}失败")
-            return
-        _rescan(notice=f"{name} 已{action}，{_restart_suffix()}")
+                failed.append(r["name"])
+        if failed:
+            QMessageBox.warning(
+                panel, "操作失败",
+                f"以下插件无法{action}：{'、'.join(failed)}\n可能正被 ComfyUI 占用或存在同名目录，请让助手协助处理。",
+            )
+        done = [r["name"] for r in targets if r["name"] not in failed]
+        _rescan(notice=f"{'、'.join(done[:3])} 已{action}，{_restart_suffix()}" if done else "就绪")
 
     # ---------- 卸载（移到回收目录） ----------
-    def _on_uninstall(plugin: dict) -> None:
+    def _on_uninstall_selected() -> None:
         if st["busy"]:
             return
-        name = plugin["name"]
-        src = Path(plugin["path"])
+        sel = _selected_rows()
+        if not sel:
+            return
+        names = "、".join(r["name"] for r in sel[:3]) + ("等" if len(sel) > 3 else "")
         ans = QMessageBox.question(
             panel, "卸载插件",
-            f"确定要卸载「{name}」吗？\n\n"
+            f"确定要卸载选中的 {len(sel)} 个插件（{names}）吗？\n\n"
             "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
             "卸载后需重启 ComfyUI 生效。",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if ans != QMessageBox.Yes:
             return
-        try:
-            if not src.exists():
-                QMessageBox.warning(panel, "操作失败", f"找不到插件目录「{plugin['dir_name']}」，可能已被移动或删除。")
-                _rescan(notice="就绪")
-                return
-        except Exception:  # noqa: BLE001
-            pass
-        _set_busy(f"正在卸载 {name}…")
+        items = [(r["name"], r["path"]) for r in sel]
+        _set_busy(f"正在卸载 {len(items)} 个插件…")
         bg.run(
-            lambda: _do_uninstall(src, name, trash_dir),
-            lambda res: _after_uninstall(name, res),
-            lambda err: _after_uninstall(name, {"ok": False, "msg": "卸载失败，可能正被 ComfyUI 占用，请先停止 ComfyUI 后重试。"}),
+            lambda: _do_uninstall_many(items, trash_dir),
+            _after_uninstall_many,
+            lambda err: _after_uninstall_many({"ok": [], "failed": [n for n, _ in items]}),
         )
 
-    def _after_uninstall(name: str, res: dict) -> None:
+    def _after_uninstall_many(res: dict) -> None:
         st["busy"] = False
-        if res.get("ok"):
+        ok, failed = res.get("ok") or [], res.get("failed") or []
+        if failed:
+            QMessageBox.warning(panel, "卸载失败", f"以下插件卸载失败：{'、'.join(failed)}\n请先停止 ComfyUI 后重试，或请助手协助处理。")
+        else:
             QMessageBox.information(
                 panel, "已卸载",
-                f"「{name}」已移到回收目录，重启 ComfyUI 后生效。\n如需恢复，可在整合包 _launcher\\trash 文件夹中找回。",
+                f"已卸载 {len(ok)} 个插件，重启 ComfyUI 后生效。\n如需恢复，可在整合包 _launcher\\trash 文件夹中找回。",
             )
-            _rescan(notice=f"{name} 已卸载（已移到回收目录），{_restart_suffix()}")
-        else:
-            _set_status(f"{name} 卸载失败")
-            _apply_buttons()
-            QMessageBox.warning(panel, "卸载失败", res.get("msg") or "卸载失败，请先停止 ComfyUI 后重试，或请助手协助处理。")
-            _rescan(notice=f"{name} 卸载失败")
+        _rescan(notice=f"已卸载 {len(ok)} 个插件（已移到回收目录），{_restart_suffix()}" if ok else "就绪")
 
     # ---------- 安装新扩展（git clone） ----------
     def _on_install() -> None:
@@ -637,5 +860,11 @@ def register(app, panel) -> None:
     # ---------- 信号与首次加载 ----------
     refresh_btn.clicked.connect(lambda: _rescan(notice="就绪"))
     install_btn.clicked.connect(_on_install)
+    check_btn.clicked.connect(_on_check_updates)
+    update_all_btn.clicked.connect(_on_update_all)
+    upd_sel_btn.clicked.connect(_on_update_selected)
+    ena_sel_btn.clicked.connect(lambda: _on_toggle_selected(True))
+    dis_sel_btn.clicked.connect(lambda: _on_toggle_selected(False))
+    rem_sel_btn.clicked.connect(_on_uninstall_selected)
     _apply_buttons()
     _rescan(notice="就绪")

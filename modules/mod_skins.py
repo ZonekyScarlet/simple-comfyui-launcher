@@ -68,6 +68,7 @@ def register(app, panel) -> None:
         inst = QApplication.instance()
         if inst is not None:
             inst.setStyleSheet(branding.build_qss(cfg))
+        branding.apply_titlebar(app, cfg)
         refresh()
         status_lbl.setText(f"主题已切换：{label}{save_note}")
 

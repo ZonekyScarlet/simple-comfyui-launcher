@@ -48,6 +48,14 @@ _DARK: dict[str, str] = {
     "tooltip_border": "#27303b",
     "dialog_bg": "#161c23",
     "scrollbar_handle": "#2b3542",
+    "hero_from": "#18231f",
+    "hero_to": "#10161b",
+    "hero_title": "#5acbb1",
+    "bar_bg": "#25303a",
+    "dir_bg": "#141a20",
+    "dir_hover_bg": "#1b262d",
+    "float_bg": "#161c23",
+    "logo_circle_bg": "#10151b",
 }
 
 _LIGHT: dict[str, str] = {
@@ -91,6 +99,14 @@ _LIGHT: dict[str, str] = {
     "tooltip_border": "#dfe4e8",
     "dialog_bg": "#ffffff",
     "scrollbar_handle": "#cfd6dc",
+    "hero_from": "#eaf7f2",
+    "hero_to": "#ffffff",
+    "hero_title": "#06805f",
+    "bar_bg": "#dfe8e5",
+    "dir_bg": "#f6f9f8",
+    "dir_hover_bg": "#eaf5f1",
+    "float_bg": "#ffffff",
+    "logo_circle_bg": "#0f2b25",
 }
 
 _COMPANY: dict[str, str] = {
@@ -116,6 +132,14 @@ _COMPANY: dict[str, str] = {
     "tooltip_bg": "#0f2b25",
     "tooltip_text": "#eef5f3",
     "tooltip_border": "#1b4a3f",
+    "hero_from": "#14483d",
+    "hero_to": "#0f2b25",
+    "hero_title": "#8fe9cf",
+    "bar_bg": "#dbe5e2",
+    "dir_bg": "#f4f8f7",
+    "dir_hover_bg": "#e6f4ef",
+    "float_bg": "#ffffff",
+    "logo_circle_bg": "#0f2b25",
 }
 
 THEME_PALETTES: dict[str, dict[str, str]] = {
@@ -326,7 +350,7 @@ QPushButton#TabButton:checked {
     border-color: __PRIMARY__;
     font-weight: 600;
 }
-QTableWidget#VersionsTable {
+QTableWidget#VersionsTable, QTableWidget#PluginTable {
     background: __INPUT_BG__;
     color: __TEXT__;
     border: 1px solid __CARD_BORDER__;
@@ -336,13 +360,56 @@ QTableWidget#VersionsTable {
     outline: 0;
     alternate-background-color: __CARD_BG__;
 }
-QTableWidget#VersionsTable::item {
+QTableWidget#VersionsTable::item, QTableWidget#PluginTable::item {
     padding: 4px 8px;
     border: none;
 }
-QTableWidget#VersionsTable::item:selected {
+QTableWidget#VersionsTable::item:selected, QTableWidget#PluginTable::item:selected {
     background: __NAV_CHECKED_BG__;
     color: __PRIMARY__;
+}
+QFrame#PluginStatCard {
+    background: __CARD_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 10px;
+}
+QLabel#PluginStatLabel { font-size: 11px; color: __MUTED__; }
+QLabel#PluginStatValue { font-size: 22px; font-weight: 700; color: __TEXT__; }
+QWidget#PluginFilterTabs QPushButton {
+    background: transparent;
+    color: __MUTED__;
+    border: none;
+    border-radius: 14px;
+    padding: 5px 14px;
+    font-size: 12px;
+}
+QWidget#PluginFilterTabs QPushButton:hover { color: __TEXT__; background: __NAV_HOVER_BG__; }
+QWidget#PluginFilterTabs QPushButton:checked {
+    background: __PRIMARY__;
+    color: __PRIMARY_TEXT__;
+    font-weight: 600;
+}
+QWidget#PluginFilterTabs QPushButton:checked:hover { background: __ACCENT__; color: __PRIMARY_TEXT__; }
+QWidget#PluginActionBar {
+    background: __CARD_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 8px;
+}
+QPushButton#RowUpdateBtn {
+    background: transparent;
+    color: __ACCENT_TEXT__;
+    border: 1px solid __PRIMARY__;
+    border-radius: 11px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#RowUpdateBtn:hover { background: __PRIMARY__; color: __PRIMARY_TEXT__; }
+QPushButton#RowUpdateBtn:disabled { color: __MUTED__; border-color: __CARD_BORDER__; background: transparent; }
+QWidget#PluginListContainer {
+    background: __CARD_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 10px;
 }
 QHeaderView::section {
     background: __BTN_BG__;
@@ -354,6 +421,60 @@ QHeaderView::section {
     font-weight: 600;
 }
 QTableCornerButton::section { background: __BTN_BG__; border: none; }
+
+/* 小珠光风格布局组件（保留品牌绿） */
+QLabel#LogoAvatar {
+    border-radius: 54px;
+    border: 2px solid __PRIMARY__;
+    background: __LOGO_CIRCLE_BG__;
+}
+QLabel#BrandTitle { font-size: 22px; font-weight: 700; color: __SIDEBAR_TEXT__; }
+QLabel#BrandSub { font-size: 11px; color: __SIDEBAR_MUTED__; }
+QFrame#HeroBanner {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 __HERO_FROM__, stop:1 __HERO_TO__);
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 12px;
+}
+QLabel#HeroSub { font-size: 12px; color: __MUTED__; }
+QLabel#ResName { font-size: 12px; color: __MUTED__; }
+QLabel#ResValue { font-size: 12px; font-weight: 600; color: __TEXT__; }
+QProgressBar#ResBar {
+    background: __BAR_BG__;
+    border: none;
+    border-radius: 3px;
+}
+QProgressBar#ResBar::chunk {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 __PRIMARY__, stop:1 __ACCENT__);
+    border-radius: 3px;
+}
+QPushButton#DirItem {
+    text-align: left;
+    padding: 12px 16px;
+    background: __DIR_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 8px;
+    color: __TEXT__;
+    font-size: 13px;
+}
+QPushButton#DirItem:hover { background: __DIR_HOVER_BG__; border-color: __PRIMARY__; color: __TEXT__; }
+QFrame#StatusFloat {
+    background: __FLOAT_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 12px;
+}
+QLabel#StatusAddr { font-size: 12px; color: __MUTED__; }
+QPushButton#BigStart {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 __PRIMARY__, stop:1 __ACCENT__);
+    color: __PRIMARY_TEXT__;
+    border: none;
+    border-radius: 8px;
+    padding: 12px 20px;
+    font-size: 16px;
+    font-weight: 700;
+}
+QPushButton#BigStart:hover { background: __ACCENT__; border: none; color: __PRIMARY_TEXT__; }
+QPushButton#BigStart:disabled { background: __PRIMARY_DISABLED_BG__; color: __PRIMARY_DISABLED_TEXT__; }
+QLabel#EnvSummary { font-size: 11px; color: __MUTED__; }
 """
 
 
@@ -373,6 +494,50 @@ def apply_theme(app, cfg: dict) -> None:
     app.setStyleSheet(build_qss(cfg))
 
 
+def _win_colorref(hex_color: str, fallback: str) -> int:
+    """把 #RRGGBB 转为 Windows COLORREF（0x00BBGGRR）。"""
+    v = str(hex_color or "").strip().lstrip("#")
+    if len(v) != 6:
+        v = fallback.lstrip("#")
+    try:
+        r, g, b = int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)
+    except ValueError:
+        r, g, b = 11, 14, 18
+    return r | (g << 8) | (b << 16)
+
+
+def apply_titlebar(window, cfg: dict) -> None:
+    """让 Windows 11 系统标题栏跟随当前主题配色，与下方界面融为一体。
+
+    调用 DWM 属性：20 深色模式开关、34 边框色、35 标题栏底色、36 标题文字色；
+    非 Windows 或旧系统不支持时静默跳过，不影响其余功能。
+    """
+    try:
+        import ctypes
+        import sys
+        if sys.platform != "win32":
+            return
+        hwnd = int(window.winId())
+        if not hwnd:
+            return
+        key = theme_key(cfg)
+        pal = palette_for(key)
+        bg = _win_colorref(pal.get("bg", ""), "#0b0e12")
+        fg = _win_colorref(pal.get("text", ""), "#e6ebf1")
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+        ]
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+        dark = ctypes.c_int(1 if key == "dark" else 0)
+        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        for attr, val in ((35, bg), (36, fg), (34, bg)):
+            ref = ctypes.c_uint(val)
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ref), ctypes.sizeof(ref))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def app_icon(cfg: dict) -> QIcon:
     rel = cfg.get("branding", {}).get("icon", "assets/icon.ico")
     p = resource_path(rel)
@@ -384,3 +549,63 @@ def app_icon(cfg: dict) -> QIcon:
 def logo_pixmap_path(cfg: dict) -> str:
     rel = cfg.get("branding", {}).get("logo", "assets/logo.png")
     return str(resource_path(rel))
+
+
+def nav_icon(name: str, color: str) -> "QIcon":
+    """自绘 20x20 单色线性导航图标，不依赖字体与图片资源。"""
+    import math
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+
+    pm = QPixmap(20, 20)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), 1.6)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    if name == "home":
+        p.drawLine(3, 9, 10, 3)
+        p.drawLine(10, 3, 17, 9)
+        p.drawLine(5, 8, 5, 16)
+        p.drawLine(15, 8, 15, 16)
+        p.drawLine(5, 16, 15, 16)
+        p.drawLine(8, 16, 8, 11)
+        p.drawLine(12, 11, 12, 16)
+    elif name == "models":
+        p.drawRect(3, 4, 14, 12)
+        p.drawLine(3, 8, 17, 8)
+        p.drawLine(7, 12, 13, 12)
+    elif name == "plugins":
+        p.drawRect(3, 7, 6, 6)
+        p.drawRect(11, 7, 6, 6)
+        p.drawLine(9, 10, 11, 10)
+        p.drawLine(6, 4, 6, 7)
+        p.drawLine(14, 13, 14, 16)
+    elif name == "versions":
+        p.drawLine(4, 6, 16, 6)
+        p.drawLine(13, 3, 16, 6)
+        p.drawLine(13, 9, 16, 6)
+        p.drawLine(16, 14, 4, 14)
+        p.drawLine(7, 11, 4, 14)
+        p.drawLine(7, 17, 4, 14)
+    elif name == "skins":
+        p.drawEllipse(4, 4, 12, 12)
+        p.drawEllipse(7, 7, 2, 2)
+        p.drawEllipse(12, 7, 2, 2)
+        p.drawEllipse(9, 12, 3, 3)
+    elif name == "advanced":
+        p.drawEllipse(6, 6, 8, 8)
+        for a in range(0, 360, 45):
+            rad = math.radians(a)
+            p.drawLine(10 + 7 * math.cos(rad), 10 + 7 * math.sin(rad),
+                       10 + 9 * math.cos(rad), 10 + 9 * math.sin(rad))
+    elif name == "sync":
+        p.drawArc(4, 4, 12, 12, 30 * 16, 280 * 16)
+        p.drawLine(13, 3, 16, 6)
+        p.drawLine(13, 9, 16, 6)
+    else:
+        p.drawEllipse(5, 5, 10, 10)
+    p.end()
+    return QIcon(pm)

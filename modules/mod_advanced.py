@@ -644,3 +644,50 @@ def register(app, panel) -> None:
 
     _sync_controls()
     _refresh_preset()
+
+    # ---------- 运行环境完整信息（首页仅保留精简摘要） ----------
+    env_card = _card()
+    ev = QVBoxLayout(env_card)
+    ev.setContentsMargins(20, 16, 20, 16)
+    ev.setSpacing(10)
+    ev.addWidget(_h2("运行环境"))
+    eg = QGridLayout()
+    eg.setHorizontalSpacing(18)
+    eg.setVerticalSpacing(8)
+    eg.setColumnStretch(1, 1)
+    gpus_now = getattr(app, "gpus", []) or []
+    gpu_now = next((g for g in gpus_now if g.get("vram_mb")), gpus_now[0] if gpus_now else None)
+    gpu_txt = (
+        f"{gpu_now['name']} · {gpu_now['vram_mb'] / 1024:.0f}G"
+        if gpu_now and gpu_now.get("vram_mb") else (gpu_now["name"] if gpu_now else "未检测到显卡")
+    )
+    env_rows = [
+        ("整合包路径", str(d.get("comfyui_root", "") or "")),
+        ("显卡", gpu_txt),
+        ("显存优化", runtime.vram_flag_label(runtime.resolve_vram(cfg, gpu_now))),
+        ("Cross-Attention", dict(runtime.CROSS_MODES).get(str(d.get("cross_attn", "auto")).lower(), "自动")),
+        ("计算精度", dict(runtime.PREC_MODES).get(str(d.get("prec_mode", "auto")).lower(), "自动")),
+        ("PyTorch", "检测中…"),
+    ]
+    env_vals = []
+    for i, (k, v) in enumerate(env_rows):
+        vl = QLabel(v)
+        vl.setWordWrap(True)
+        eg.addWidget(_row_label(k), i, 0, Qt.AlignTop)
+        eg.addWidget(vl, i, 1)
+        env_vals.append(vl)
+    ev.addLayout(eg)
+    bl.addWidget(env_card)
+    bl.addStretch(1)
+
+    def _detect_torch_env():
+        r = runtime.detect_torch(cfg)
+        if "error" in r:
+            txt = "未检测到（环境异常）"
+        elif r.get("version"):
+            txt = r["version"] + (f" / CUDA {r['cuda']}" if r.get("cuda") else "")
+        else:
+            txt = "未检测到"
+        env_vals[-1].setText(txt)
+
+    threading.Thread(target=_detect_torch_env, daemon=True).start()

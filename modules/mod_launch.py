@@ -1,32 +1,31 @@
-"""启动控制（首页）。"""
+"""启动控制（首页）：小珠光风格布局，保留邢帅教育品牌绿。"""
 from __future__ import annotations
 
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
-    QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-    QSizePolicy, QVBoxLayout,
+    QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from core import branding, runtime
 from core.bg import Bg
-from core.ui import card as _card, h2 as _card_title
 
 TITLE = "启动控制"
 ORDER = 1
 
 _STATUS_TEXT = {
-    "stopped": "未启动",
+    "stopped": "就绪",
     "starting": "正在启动…",
     "running": "运行中",
     "stopping": "正在停止…",
     "error": "启动失败",
 }
 _STATUS_COLOR = {
-    "stopped": "#5a6774",
+    "stopped": "#00b783",
     "starting": "#e1921b",
     "running": "#00b783",
     "stopping": "#e1921b",
@@ -34,33 +33,143 @@ _STATUS_COLOR = {
 }
 
 
-def _kv_label(text: str):
-    k = QLabel(text)
-    k.setObjectName("Muted")
-    v = QLabel("-")
-    v.setWordWrap(True)
-    return k, v
+class _GradientTitle(QLabel):
+    """渐变品牌大标题，颜色随主题调色板变化。"""
+
+    def __init__(self, text: str, c1: str, c2: str, parent=None):
+        super().__init__(text, parent)
+        self._c1, self._c2 = c1, c2
+        self.setFixedHeight(48)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        f = self.font()
+        f.setPixelSize(34)
+        f.setBold(True)
+        p.setFont(f)
+        grad = QLinearGradient(0, 0, self.width(), self.height())
+        grad.setColorAt(0, QColor(self._c1))
+        grad.setColorAt(1, QColor(self._c2))
+        p.setPen(QPen(QBrush(grad), 1))
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.end()
 
 
 def register(app, panel) -> None:
     lay = panel.layout()
+    lay.setContentsMargins(0, 0, 0, 12)
+    lay.setSpacing(14)
     cfg = app.config
     d = cfg.get("defaults", {})
     root = Path(d.get("comfyui_root", ""))
     port = int(d.get("port", 8188))
+    pal = branding.palette_for(branding.theme_key(cfg))
 
-    head = QLabel("启动控制")
-    head.setObjectName("PageTitle")
-    lay.addWidget(head)
-    sub = QLabel("一键启动 ComfyUI，显存档位、注意力优化、计算精度全部自动选择")
-    sub.setObjectName("PageSub")
-    lay.addWidget(sub)
+    # ---------- 顶部横幅：大标题 + 右侧资源面板 ----------
+    hero = QFrame()
+    hero.setObjectName("HeroBanner")
+    hero.setFixedHeight(170)
+    hl = QHBoxLayout(hero)
+    hl.setContentsMargins(28, 20, 24, 20)
+    hl.setSpacing(20)
 
-    # ---------- 状态与启动 ----------
-    hero = _card()
-    hl = QVBoxLayout(hero)
-    hl.setContentsMargins(20, 18, 20, 18)
-    hl.setSpacing(14)
+    left = QVBoxLayout()
+    left.setSpacing(10)
+    left.addWidget(_GradientTitle("ComfyUI启动器", pal["hero_title"], pal["primary"]))
+    sub = QLabel("显存档位、注意力优化、计算精度全部自动选择，双击即可使用")
+    sub.setObjectName("HeroSub")
+    sub.setWordWrap(True)
+    left.addWidget(sub)
+    left.addStretch(1)
+    hl.addLayout(left, 1)
+
+    res_box = QVBoxLayout()
+    res_box.setSpacing(7)
+    res_box.setContentsMargins(0, 4, 0, 4)
+
+    def _res_row(title: str):
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        name = QLabel(title)
+        name.setObjectName("ResName")
+        name.setFixedWidth(64)
+        bar = QProgressBar()
+        bar.setObjectName("ResBar")
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(6)
+        bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        val = QLabel("-")
+        val.setObjectName("ResValue")
+        val.setFixedWidth(92)
+        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(name)
+        row.addWidget(bar, 1)
+        row.addWidget(val)
+        res_box.addLayout(row)
+        return bar, val
+
+    cpu_bar, cpu_val = _res_row("CPU 使用率")
+    mem_bar, mem_val = _res_row("内存占用")
+    gpu_bar, gpu_val = _res_row("显存占用")
+    temp_bar, temp_val = _res_row("GPU 温度")
+    for _b in (cpu_bar, mem_bar, gpu_bar, temp_bar):
+        _b.setValue(0)
+
+    def _style_bar(bar: QProgressBar, pct: float) -> None:
+        color = "#e1921b" if pct >= 85 else pal["primary"]
+        bar.setStyleSheet(
+            f"QProgressBar#ResBar {{ background: {pal['bar_bg']}; border: none; border-radius: 3px; }}"
+            f"QProgressBar#ResBar::chunk {{ background: {color}; border-radius: 3px; }}"
+        )
+
+    for _b in (cpu_bar, mem_bar, gpu_bar, temp_bar):
+        _style_bar(_b, 0)
+    res_wrap = QWidget()
+    res_wrap.setFixedWidth(290)
+    res_wrap.setLayout(res_box)
+    hl.addWidget(res_wrap)
+    lay.addWidget(hero)
+
+    # ---------- 中部：目录宫格 + 右下状态卡 ----------
+    mid = QHBoxLayout()
+    mid.setSpacing(18)
+    mid.setContentsMargins(2, 0, 2, 0)
+
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(10)
+    grid.setVerticalSpacing(12)
+    grid.setRowStretch(3, 1)
+    comfy_dir = root / "ComfyUI"
+    models_dir = comfy_dir / "models"
+    dirs = [
+        ("主目录", root),
+        ("插件目录", comfy_dir / "custom_nodes"),
+        ("模型目录", models_dir),
+        ("输入目录", comfy_dir / "input"),
+        ("输出目录", comfy_dir / "output"),
+        ("UNet 模型目录", models_dir / "diffusion_models"),
+        ("LoRA 目录", models_dir / "loras"),
+    ]
+    for idx, (label, path) in enumerate(dirs):
+        b = QPushButton(f"{label}    ›")
+        b.setObjectName("DirItem")
+        b.setCursor(Qt.PointingHandCursor)
+        b.setMinimumHeight(52)
+        b.clicked.connect(lambda checked=False, p=path: _open_path(p))
+        grid.addWidget(b, idx // 3, idx % 3)
+    mid.addLayout(grid, 1)
+
+    # 右下状态卡
+    float_card = QFrame()
+    float_card.setObjectName("StatusFloat")
+    float_card.setFixedWidth(286)
+    float_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+    fv = QVBoxLayout(float_card)
+    fv.setContentsMargins(20, 18, 20, 18)
+    fv.setSpacing(12)
 
     top = QHBoxLayout()
     top.setSpacing(8)
@@ -71,104 +180,86 @@ def register(app, panel) -> None:
     top.addWidget(dot)
     top.addWidget(st_label)
     top.addStretch(1)
-    port_label = QLabel(f"端口 {port}")
-    port_label.setObjectName("Muted")
-    top.addWidget(port_label)
-    hl.addLayout(top)
+    fv.addLayout(top)
+
+    addr = QLabel(f"http://127.0.0.1:{port}")
+    addr.setObjectName("StatusAddr")
+    fv.addWidget(addr)
+
+    main_btn = QPushButton("一键启动")
+    main_btn.setObjectName("BigStart")
+    main_btn.setCursor(Qt.PointingHandCursor)
+    main_btn.setMinimumHeight(46)
+    fv.addWidget(main_btn)
 
     btn_row = QHBoxLayout()
     btn_row.setSpacing(10)
-    main_btn = QPushButton("启动 ComfyUI")
-    main_btn.setObjectName("PrimaryButton")
-    main_btn.setCursor(Qt.PointingHandCursor)
-    btn_row.addWidget(main_btn)
-    browser_btn = QPushButton("打开浏览器")
+    stop_btn = QPushButton("停止")
+    stop_btn.setCursor(Qt.PointingHandCursor)
+    stop_btn.setEnabled(False)
+    browser_btn = QPushButton("打开网页")
     browser_btn.setCursor(Qt.PointingHandCursor)
     browser_btn.setEnabled(False)
-    btn_row.addWidget(browser_btn)
-    btn_row.addStretch(1)
-    hl.addLayout(btn_row)
+    btn_row.addWidget(stop_btn, 1)
+    btn_row.addWidget(browser_btn, 1)
+    fv.addLayout(btn_row)
 
-    hint = QLabel("启动器会自动在后台启动服务，就绪后可在这里或浏览器继续操作")
-    hint.setObjectName("Muted")
+    hint = QLabel("就绪，点击一键启动即可开始使用")
+    hint.setObjectName("StatusAddr")
     hint.setWordWrap(True)
-    hl.addWidget(hint)
-    lay.addWidget(hero)
+    fv.addWidget(hint)
+    fv.addStretch(1)
+    right_col = QVBoxLayout()
+    right_col.setContentsMargins(0, 0, 0, 0)
+    right_col.addStretch(1)
+    right_col.addWidget(float_card)
+    mid.addLayout(right_col)
+    lay.addLayout(mid, 1)
 
-    # ---------- 资源占用（动态刷新） ----------
-    pal = branding.palette_for(branding.theme_key(cfg))
-    res_card = _card()
-    rv = QVBoxLayout(res_card)
-    rv.setContentsMargins(20, 14, 20, 16)
-    rv.setSpacing(10)
-    rv.addWidget(_card_title("资源占用"))
+    # ---------- 底部：精简运行环境摘要 ----------
+    env_summary = QLabel()
+    env_summary.setObjectName("EnvSummary")
+    env_summary.setWordWrap(True)
+    env_summary.setToolTip(f"整合包路径：{root}")
+    lay.addWidget(env_summary)
 
-    def _res_row(title: str):
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        name = QLabel(title)
-        name.setObjectName("Muted")
-        name.setFixedWidth(40)
-        bar = QProgressBar()
-        bar.setRange(0, 100)
-        bar.setTextVisible(False)
-        bar.setFixedHeight(10)
-        bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        val = QLabel("-")
-        val.setObjectName("Muted")
-        val.setMinimumWidth(160)
-        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        row.addWidget(name)
-        row.addWidget(bar, 1)
-        row.addWidget(val)
-        rv.addLayout(row)
-        return bar, val
-
-    def _style_bar(bar: QProgressBar, pct: float) -> None:
-        color = "#e1921b" if pct >= 85 else pal["primary"]
-        bar.setStyleSheet(
-            f"QProgressBar {{ background: {pal['btn_bg']}; border: 1px solid {pal['card_border']};"
-            " border-radius: 5px; }"
-            f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}"
-        )
-
-    gpu_bar, gpu_val = _res_row("显存")
-    mem_bar, mem_val = _res_row("内存")
-    cpu_bar, cpu_val = _res_row("CPU")
-    for _b in (gpu_bar, mem_bar, cpu_bar):
-        _style_bar(_b, 0)
-    lay.addWidget(res_card)
-
+    # ---------- 资源动态刷新 ----------
     def _apply_resources(r: dict) -> None:
-        gu, gt, gutil = r.get("gpu_used_mb"), r.get("gpu_total_mb"), r.get("gpu_util")
-        if gu is not None and gt:
-            pct = min(100.0, gu / gt * 100)
-            gpu_bar.setValue(int(round(pct)))
-            _style_bar(gpu_bar, pct)
-            util_txt = f" · GPU {gutil}%" if gutil is not None else ""
-            gpu_val.setText(f"{gu / 1024:.1f} / {gt / 1024:.1f} GB{util_txt}")
-        else:
-            gpu_bar.setValue(0)
-            gpu_val.setText("未检测到 NVIDIA 显卡")
-
-        mu, mt = r.get("mem_used_mb"), r.get("mem_total_mb")
-        if mu is not None and mt:
-            pct = min(100.0, mu / mt * 100)
-            mem_bar.setValue(int(round(pct)))
-            _style_bar(mem_bar, pct)
-            mem_val.setText(f"{mu / 1024:.1f} / {mt / 1024:.1f} GB · {pct:.0f}%")
-        else:
-            mem_bar.setValue(0)
-            mem_val.setText("-")
-
         cp = r.get("cpu_percent")
         if cp is not None:
             cpu_bar.setValue(int(round(min(100.0, cp))))
             _style_bar(cpu_bar, cp)
             cpu_val.setText(f"{cp:.0f}%")
         else:
-            cpu_bar.setValue(0)
             cpu_val.setText("-")
+
+        mu, mt = r.get("mem_used_mb"), r.get("mem_total_mb")
+        if mu is not None and mt:
+            pct = min(100.0, mu / mt * 100)
+            mem_bar.setValue(int(round(pct)))
+            _style_bar(mem_bar, pct)
+            mem_val.setText(f"{mu / 1024:.1f} / {mt / 1024:.1f} GB")
+        else:
+            mem_val.setText("-")
+
+        gu, gt, gutil = r.get("gpu_used_mb"), r.get("gpu_total_mb"), r.get("gpu_util")
+        if gu is not None and gt:
+            pct = min(100.0, gu / gt * 100)
+            gpu_bar.setValue(int(round(pct)))
+            _style_bar(gpu_bar, pct)
+            gpu_val.setText(f"{gu / 1024:.1f} / {gt / 1024:.1f} GB")
+        else:
+            gpu_val.setText("未检测到")
+            if gutil is not None:
+                gpu_val.setText(f"GPU {gutil}%")
+
+        tp = r.get("gpu_temp")
+        if tp is not None:
+            temp_bar.setValue(int(round(min(100.0, tp))))
+            _style_bar(temp_bar, tp)
+            temp_val.setText(f"{tp}°C")
+        else:
+            temp_val.setText("-")
 
     res_bg = Bg(panel)
     res_busy = {"v": False}
@@ -188,106 +279,57 @@ def register(app, panel) -> None:
     res_timer.start(2000)
     _poll_resources()
 
-    # ---------- 运行环境 ----------
-    env_card = _card()
-    ev = QVBoxLayout(env_card)
-    ev.setContentsMargins(20, 16, 20, 16)
-    ev.setSpacing(10)
-    ev.addWidget(_card_title("运行环境"))
-    grid = QGridLayout()
-    grid.setHorizontalSpacing(18)
-    grid.setVerticalSpacing(8)
-    grid.setColumnStretch(1, 1)
-
-    row_path = _kv_label("整合包路径")
-    row_path[1].setText(str(root))
-    row_gpu = _kv_label("显卡")
-    row_vram = _kv_label("显存优化")
-    row_cross = _kv_label("Cross-Attention")
-    row_prec = _kv_label("计算精度")
-    row_torch = _kv_label("PyTorch")
-    rows = [row_path, row_gpu, row_vram, row_cross, row_prec, row_torch]
-    for i, (k, v) in enumerate(rows):
-        grid.addWidget(k, i, 0, Qt.AlignTop)
-        grid.addWidget(v, i, 1)
-    ev.addLayout(grid)
-    lay.addWidget(env_card)
-
-    # ---------- 快捷目录 ----------
-    dir_card = _card()
-    dv = QVBoxLayout(dir_card)
-    dv.setContentsMargins(20, 16, 20, 16)
-    dv.setSpacing(10)
-    dv.addWidget(_card_title("快捷目录"))
-    dir_row = QHBoxLayout()
-    dir_row.setSpacing(10)
-    comfy_dir = root / "ComfyUI"
-    dirs = [
-        ("整合包目录", root),
-        ("输入图片", comfy_dir / "input"),
-        ("输出图片", comfy_dir / "output"),
-        ("节点目录", comfy_dir / "custom_nodes"),
-    ]
-    for label, path in dirs:
-        b = QPushButton(label)
-        b.setCursor(Qt.PointingHandCursor)
-        b.clicked.connect(lambda checked=False, p=path: _open_path(p))
-        dir_row.addWidget(b)
-    dir_row.addStretch(1)
-    dv.addLayout(dir_row)
-    lay.addWidget(dir_card)
-    lay.addStretch(1)
-
     # ---------- 硬件检测（GPU 同步检测，torch 后台线程） ----------
     gpus = runtime.detect_gpus()
     app.gpus = gpus
     gpu = next((g for g in gpus if g.get("vram_mb")), gpus[0] if gpus else None)
     app.proc.gpu = gpu
+    gpu_text = "-"
     if gpu and gpu.get("vram_mb"):
-        row_gpu[1].setText(f"{gpu['name']} · {gpu['vram_mb'] / 1024:.0f}G")
+        gpu_text = f"{gpu['name']} · {gpu['vram_mb'] / 1024:.0f}G"
     elif gpu:
-        row_gpu[1].setText(gpu["name"])
-    else:
-        row_gpu[1].setText("未检测到显卡")
+        gpu_text = gpu["name"]
     flag = runtime.resolve_vram(cfg, gpu)
-    row_vram[1].setText(runtime.vram_flag_label(flag))
-    cross_mode = str(d.get("cross_attn", "auto")).lower()
-    row_cross[1].setText(dict(runtime.CROSS_MODES).get(cross_mode, cross_mode))
-    prec_mode = str(d.get("prec_mode", "auto")).lower()
-    row_prec[1].setText(dict(runtime.PREC_MODES).get(prec_mode, prec_mode))
+    vram_text = runtime.vram_flag_label(flag)
+    cross_text = dict(runtime.CROSS_MODES).get(str(d.get("cross_attn", "auto")).lower(), "自动")
+    prec_text = dict(runtime.PREC_MODES).get(str(d.get("prec_mode", "auto")).lower(), "自动")
+    torch_text = "检测中…"
 
+    def _update_summary():
+        env_summary.setText(
+            f"显卡：{gpu_text}   ·   显存优化：{vram_text}   ·   "
+            f"Cross-Attention：{cross_text}   ·   计算精度：{prec_text}   ·   PyTorch：{torch_text}"
+        )
+        env_summary.setToolTip(
+            f"整合包路径：{root}\n显卡：{gpu_text}\n显存优化：{vram_text}\n"
+            f"Cross-Attention：{cross_text}\n计算精度：{prec_text}\nPyTorch：{torch_text}"
+        )
+
+    _update_summary()
     torch_result: dict = {}
-
-    def _detect_torch():
-        torch_result.update(runtime.detect_torch(cfg))
-
-    threading.Thread(target=_detect_torch, daemon=True).start()
+    threading.Thread(target=lambda: torch_result.update(runtime.detect_torch(cfg)), daemon=True).start()
 
     # ---------- 状态刷新 ----------
     last_state = {"s": None}
+    torch_done = {"v": False}
 
     def open_browser():
         QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}"))
 
-    def set_main_button(style_name: str, text: str):
-        main_btn.setText(text)
-        main_btn.setObjectName(style_name)
-        main_btn.style().unpolish(main_btn)
-        main_btn.style().polish(main_btn)
-
     def on_main_click():
-        st = app.proc.state
-        if st in ("starting", "running"):
-            threading.Thread(target=app.proc.stop, daemon=True).start()
-        elif st != "stopping":
-            app.proc.start()
+        app.proc.start()
+        refresh()
+
+    def on_stop_click():
+        threading.Thread(target=app.proc.stop, daemon=True).start()
         refresh()
 
     main_btn.clicked.connect(on_main_click)
+    stop_btn.clicked.connect(on_stop_click)
     browser_btn.clicked.connect(open_browser)
 
     state_hint = {
-        "stopped": "启动器会自动在后台启动服务，就绪后可在这里或浏览器继续操作",
+        "stopped": "就绪，点击一键启动即可开始使用",
         "starting": "正在启动 ComfyUI，首次启动约需 40 秒，请稍候…",
         "running": f"已就绪，可打开 http://127.0.0.1:{port} 使用",
         "stopping": "正在停止…",
@@ -299,34 +341,29 @@ def register(app, panel) -> None:
         dot.setStyleSheet(f"background-color: {_STATUS_COLOR.get(st, '#5a6774')}; border-radius: 5px;")
         st_label.setText(_STATUS_TEXT.get(st, st))
         hint.setText(state_hint.get(st, state_hint["stopped"]))
+        main_btn.setEnabled(st in ("stopped", "error"))
+        main_btn.setText({"starting": "正在启动…", "stopping": "正在停止…", "running": "运行中"}.get(st, "一键启动"))
+        stop_btn.setEnabled(st in ("running", "starting"))
+        stop_btn.setText("取消启动" if st == "starting" else "停止")
         browser_btn.setEnabled(st == "running")
-        if st in ("starting", "running", "stopping"):
-            if st == "running":
-                set_main_button("StopButton", "停止 ComfyUI")
-            elif st == "starting":
-                set_main_button("StopButton", "取消启动")
-            else:
-                set_main_button("PrimaryButton", "正在停止…")
-                main_btn.setEnabled(False)
-        else:
-            main_btn.setEnabled(True)
-            set_main_button("PrimaryButton", "重新启动 ComfyUI" if st == "error" else "启动 ComfyUI")
 
         if st != last_state["s"]:
             if st == "running" and last_state["s"] in ("starting", "stopped", None):
                 open_browser()
             last_state["s"] = st
 
-        if "error" in torch_result and torcherror_shown["done"] is False:
-            row_torch[1].setText("未检测到（环境异常）")
-            torcherror_shown["done"] = True
-        elif torch_result.get("version") and not torcherror_shown["done"]:
-            t = torch_result["version"]
-            cu = f" / CUDA {torch_result['cuda']}" if torch_result.get("cuda") else ""
-            row_torch[1].setText(t + cu)
-            torcherror_shown["done"] = True
+        if not torch_done["v"]:
+            if "error" in torch_result:
+                torch_text = "未检测到（环境异常）"
+                torch_done["v"] = True
+                _update_summary()
+            elif torch_result.get("version"):
+                t = torch_result["version"]
+                cu = f" / CUDA {torch_result['cuda']}" if torch_result.get("cuda") else ""
+                torch_text = t + cu
+                torch_done["v"] = True
+                _update_summary()
 
-    torcherror_shown = {"done": False}
     timer = QTimer(panel)
     timer.timeout.connect(refresh)
     timer.start(500)

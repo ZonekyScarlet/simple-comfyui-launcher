@@ -294,13 +294,14 @@ def _win_cpu_percent() -> float:
 
 
 def sample_resources() -> dict:
-    """采样显存 / 内存 / CPU 占用，供首页动态展示；永不抛异常。
+    """采样显存 / 内存 / CPU 占用与 GPU 温度，供首页动态展示；永不抛异常。
 
-    返回 {gpu_used_mb, gpu_total_mb, gpu_util, mem_used_mb, mem_total_mb, cpu_percent}；
+    返回 {gpu_used_mb, gpu_total_mb, gpu_util, gpu_temp, mem_used_mb, mem_total_mb, cpu_percent}；
     无 NVIDIA 显卡时显存字段为 None。
     """
     res = {
         "gpu_used_mb": None, "gpu_total_mb": None, "gpu_util": None,
+        "gpu_temp": None,
         "mem_used_mb": None, "mem_total_mb": None, "cpu_percent": None,
     }
     try:
@@ -314,7 +315,7 @@ def sample_resources() -> dict:
         pass
     try:
         rc, out = _run(
-            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu,temperature.gpu",
              "--format=csv,noheader,nounits"],
             timeout=3,
         )
@@ -325,6 +326,8 @@ def sample_resources() -> dict:
                 res["gpu_used_mb"] = round(parts[0])
                 res["gpu_total_mb"] = round(parts[1])
                 res["gpu_util"] = round(parts[2])
+            if len(parts) >= 4:
+                res["gpu_temp"] = round(parts[3])
     except Exception:  # noqa: BLE001
         pass
     return res
