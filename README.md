@@ -6,7 +6,7 @@
 
 - 当前阶段：P0~P5 完成 + 环境同步（发布/同步内核与插件清单到 sync 分支）
 - 版本：见 `version.py`（0.4.0）
-- 文档：[`docs/实施方案_v1.md`](docs/实施方案_v1.md)、[`docs/CLI与诊断约定.md`](docs/CLI与诊断约定.md)、[`docs/环境同步说明.md`](docs/环境同步说明.md)、[`docs/发布说明.md`](docs/发布说明.md)
+- 文档：[`docs/CLI与诊断约定.md`](docs/CLI与诊断约定.md)、[`docs/环境同步说明.md`](docs/环境同步说明.md)、[`docs/发布说明.md`](docs/发布说明.md)
 - 报错约定：失败时写 `<ComfyUI 根目录>/launcher_error.json`，成功即删
 - 打包产物：`dist/ComfyUI启动器.exe`（单文件，约 48 MB）
 
@@ -29,10 +29,10 @@ pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 main.py                 # 入口（P1 起）
 version.py              # 版本号
 config.json             # 默认配置（品牌 / 路径 / 模块开关 / 更新源）
-core/                   # 核心壳：app / plugin / config / process / runtime / diag / updater / branding
-modules/                # 功能模块：launch / plugins / models / versions / skins / advanced
+core/                   # 核心壳：app / plugin / config / process / runtime / diag / updater / branding / gitops / envsync / bg / ui
+modules/                # 功能模块：launch / plugins / models / versions / skins / advanced / sync
 assets/                 # logo.png、icon.ico
-docs/                   # 实施方案与约定
+docs/                   # 诊断、同步与发布约定
 ```
 
 ## 更新源

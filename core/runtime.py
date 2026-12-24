@@ -5,6 +5,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -232,3 +233,98 @@ def check_dependencies(cfg: dict) -> list[tuple[str, bool, str]]:
         ("Git", bool(git_path), str(git_path) if git_path else "未找到"),
         ("FFmpeg", bool(ff_path), str(ff_path) if ff_path else "未找到（视频工作流需要）"),
     ]
+
+
+# ---------------- 实时资源占用采样（首页动态展示） ----------------
+
+_CPU_LOCK = threading.Lock()
+_CPU_PREV: list[int] | None = None
+
+
+def _win_mem() -> tuple[int, int]:
+    """返回 (已用字节, 总字节)；非 Windows 或失败返回 (0, 0)。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", wintypes.DWORD),
+            ("dwMemoryLoad", wintypes.DWORD),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    m = MEMORYSTATUSEX()
+    m.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        return 0, 0
+    return int(m.ullTotalPhys - m.ullAvailPhys), int(m.ullTotalPhys)
+
+
+def _win_cpu_percent() -> float:
+    """两次 GetSystemTimes 差值计算 CPU 占用百分比；首次调用返回 0。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    idle, kernel, user = FILETIME(), FILETIME(), FILETIME()
+    if not ctypes.windll.kernel32.GetSystemTimes(
+        ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+    ):
+        return 0.0
+    cur = [x.dwHighDateTime * 2**32 + x.dwLowDateTime for x in (idle, kernel, user)]
+    with _CPU_LOCK:
+        global _CPU_PREV
+        prev = _CPU_PREV
+        _CPU_PREV = cur
+    if prev is None:
+        return 0.0
+    di, dk, du = (cur[i] - prev[i] for i in range(3))
+    total = dk + du
+    if total <= 0:
+        return 0.0
+    return max(0.0, min(100.0, (total - di) / total * 100.0))
+
+
+def sample_resources() -> dict:
+    """采样显存 / 内存 / CPU 占用，供首页动态展示；永不抛异常。
+
+    返回 {gpu_used_mb, gpu_total_mb, gpu_util, mem_used_mb, mem_total_mb, cpu_percent}；
+    无 NVIDIA 显卡时显存字段为 None。
+    """
+    res = {
+        "gpu_used_mb": None, "gpu_total_mb": None, "gpu_util": None,
+        "mem_used_mb": None, "mem_total_mb": None, "cpu_percent": None,
+    }
+    try:
+        if os.name == "nt":
+            used, total = _win_mem()
+            if total:
+                res["mem_used_mb"] = round(used / 1048576)
+                res["mem_total_mb"] = round(total / 1048576)
+            res["cpu_percent"] = round(_win_cpu_percent())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rc, out = _run(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+             "--format=csv,noheader,nounits"],
+            timeout=3,
+        )
+        if rc == 0:
+            line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "")
+            parts = [float(x.strip()) for x in line.split(",")]
+            if len(parts) >= 3:
+                res["gpu_used_mb"] = round(parts[0])
+                res["gpu_total_mb"] = round(parts[1])
+                res["gpu_util"] = round(parts[2])
+    except Exception:  # noqa: BLE001
+        pass
+    return res

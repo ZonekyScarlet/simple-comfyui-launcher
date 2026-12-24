@@ -7,10 +7,13 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+    QSizePolicy, QVBoxLayout,
 )
 
-from core import runtime
+from core import branding, runtime
+from core.bg import Bg
+from core.ui import card as _card, h2 as _card_title
 
 TITLE = "启动控制"
 ORDER = 1
@@ -29,18 +32,6 @@ _STATUS_COLOR = {
     "stopping": "#e1921b",
     "error": "#eb5144",
 }
-
-
-def _card() -> QFrame:
-    f = QFrame()
-    f.setObjectName("Card")
-    return f
-
-
-def _card_title(text: str) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setObjectName("H2")
-    return lbl
 
 
 def _kv_label(text: str):
@@ -103,6 +94,99 @@ def register(app, panel) -> None:
     hint.setWordWrap(True)
     hl.addWidget(hint)
     lay.addWidget(hero)
+
+    # ---------- 资源占用（动态刷新） ----------
+    pal = branding.palette_for(branding.theme_key(cfg))
+    res_card = _card()
+    rv = QVBoxLayout(res_card)
+    rv.setContentsMargins(20, 14, 20, 16)
+    rv.setSpacing(10)
+    rv.addWidget(_card_title("资源占用"))
+
+    def _res_row(title: str):
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        name = QLabel(title)
+        name.setObjectName("Muted")
+        name.setFixedWidth(40)
+        bar = QProgressBar()
+        bar.setRange(0, 100)
+        bar.setTextVisible(False)
+        bar.setFixedHeight(10)
+        bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        val = QLabel("-")
+        val.setObjectName("Muted")
+        val.setMinimumWidth(160)
+        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(name)
+        row.addWidget(bar, 1)
+        row.addWidget(val)
+        rv.addLayout(row)
+        return bar, val
+
+    def _style_bar(bar: QProgressBar, pct: float) -> None:
+        color = "#e1921b" if pct >= 85 else pal["primary"]
+        bar.setStyleSheet(
+            f"QProgressBar {{ background: {pal['btn_bg']}; border: 1px solid {pal['card_border']};"
+            " border-radius: 5px; }"
+            f"QProgressBar::chunk {{ background: {color}; border-radius: 4px; }}"
+        )
+
+    gpu_bar, gpu_val = _res_row("显存")
+    mem_bar, mem_val = _res_row("内存")
+    cpu_bar, cpu_val = _res_row("CPU")
+    for _b in (gpu_bar, mem_bar, cpu_bar):
+        _style_bar(_b, 0)
+    lay.addWidget(res_card)
+
+    def _apply_resources(r: dict) -> None:
+        gu, gt, gutil = r.get("gpu_used_mb"), r.get("gpu_total_mb"), r.get("gpu_util")
+        if gu is not None and gt:
+            pct = min(100.0, gu / gt * 100)
+            gpu_bar.setValue(int(round(pct)))
+            _style_bar(gpu_bar, pct)
+            util_txt = f" · GPU {gutil}%" if gutil is not None else ""
+            gpu_val.setText(f"{gu / 1024:.1f} / {gt / 1024:.1f} GB{util_txt}")
+        else:
+            gpu_bar.setValue(0)
+            gpu_val.setText("未检测到 NVIDIA 显卡")
+
+        mu, mt = r.get("mem_used_mb"), r.get("mem_total_mb")
+        if mu is not None and mt:
+            pct = min(100.0, mu / mt * 100)
+            mem_bar.setValue(int(round(pct)))
+            _style_bar(mem_bar, pct)
+            mem_val.setText(f"{mu / 1024:.1f} / {mt / 1024:.1f} GB · {pct:.0f}%")
+        else:
+            mem_bar.setValue(0)
+            mem_val.setText("-")
+
+        cp = r.get("cpu_percent")
+        if cp is not None:
+            cpu_bar.setValue(int(round(min(100.0, cp))))
+            _style_bar(cpu_bar, cp)
+            cpu_val.setText(f"{cp:.0f}%")
+        else:
+            cpu_bar.setValue(0)
+            cpu_val.setText("-")
+
+    res_bg = Bg(panel)
+    res_busy = {"v": False}
+
+    def _on_res(r):
+        res_busy["v"] = False
+        _apply_resources(r if isinstance(r, dict) else {})
+
+    def _poll_resources():
+        if res_busy["v"]:
+            return
+        res_busy["v"] = True
+        res_bg.run(runtime.sample_resources, _on_res, _on_res)
+
+    res_timer = QTimer(panel)
+    res_timer.timeout.connect(_poll_resources)
+    res_timer.start(2000)
+    _poll_resources()
 
     # ---------- 运行环境 ----------
     env_card = _card()

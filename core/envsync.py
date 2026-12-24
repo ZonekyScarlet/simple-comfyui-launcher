@@ -181,7 +181,11 @@ def snapshot_local(cfg: dict) -> dict:
 # ---------------- 远端快照读取 ----------------
 
 def check_remote(cfg: dict, timeout: int = 15) -> tuple[dict | None, str, str]:
-    """读取远端快照。返回 (snapshot, 成功源 URL, 错误信息)。"""
+    """读取远端快照。返回 (snapshot, 成功源 URL, 错误信息)。
+
+    兼容代理环境：先沿用系统代理请求，失败后用强制直连重试一次，
+    避免本机代理异常（SSL EOF / 连接被拒）导致检查更新整体失败。
+    """
     sync = cfg.get("sync", {}) or {}
     urls = []
     for k in ("feed_url", "feed_url_fallback"):
@@ -190,24 +194,89 @@ def check_remote(cfg: dict, timeout: int = 15) -> tuple[dict | None, str, str]:
             urls.append(u)
     if not urls:
         return None, "", "未配置快照地址"
+    opener_sys = urllib.request.build_opener()
+    opener_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     errors: list[str] = []
     for u in urls:
-        try:
-            if u.lower().startswith(("http://", "https://")):
-                req = urllib.request.Request(u, headers={"User-Agent": "SimpleComfyUILauncher/1.0"})
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    raw = resp.read()
-            else:
-                p = Path(u[8:]) if u.lower().startswith("file://") else Path(u)
-                raw = p.read_bytes()
-            snap = json.loads(raw.decode("utf-8"))
-            if (not isinstance(snap, dict) or snap.get("schema") != SCHEMA
-                    or not isinstance(snap.get("core"), dict) or not isinstance(snap.get("plugins"), list)):
-                raise ValueError("快照格式不正确")
-            return snap, u, ""
-        except Exception as e:  # noqa: BLE001
-            errors.append(f"{u}: {e}")
+        is_http = u.lower().startswith(("http://", "https://"))
+        attempts = (("系统网络", opener_sys), ("直连", opener_direct)) if is_http else (("本地", None),)
+        for label, opener in attempts:
+            try:
+                if is_http:
+                    req = urllib.request.Request(u, headers={"User-Agent": "SimpleComfyUILauncher/1.0"})
+                    with opener.open(req, timeout=timeout) as resp:
+                        raw = resp.read()
+                else:
+                    p = Path(u[8:]) if u.lower().startswith("file://") else Path(u)
+                    raw = p.read_bytes()
+                snap = json.loads(raw.decode("utf-8"))
+                if (not isinstance(snap, dict) or snap.get("schema") != SCHEMA
+                        or not isinstance(snap.get("core"), dict) or not isinstance(snap.get("plugins"), list)):
+                    raise ValueError("快照格式不正确")
+                return snap, u, ""
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{label} {u}: {e}")
     return None, "", "；".join(errors)
+
+
+# ---------------- Git 网络兜底（gh-proxy 回退） ----------------
+
+def _proxy_git_url(url: str, cfg: dict) -> str:
+    """把 github.com 仓库地址转换为 gh-proxy 加速地址；非 GitHub 地址返回空串。"""
+    u = str(url or "").strip()
+    if not u.lower().startswith(("https://github.com/", "http://github.com/")):
+        return ""
+    mirrors = ((cfg or {}).get("defaults") or {}).get("mirrors") or {}
+    proxy = str(mirrors.get("github_proxy") or "https://gh-proxy.com/").strip()
+    if not proxy:
+        proxy = "https://gh-proxy.com/"
+    if not proxy.endswith("/"):
+        proxy += "/"
+    return proxy + u
+
+
+def _clone_with_fallback(url: str, path: Path, cfg: dict, git_exe: str) -> tuple[int, str]:
+    """克隆仓库；主地址失败时自动改用 gh-proxy 回退，成功后还原 origin 为原始地址。"""
+    rc, out = gitops.clone(url, path, depth=0, timeout=300, git_exe=git_exe)
+    if rc == 0:
+        return rc, out
+    proxy_url = _proxy_git_url(url, cfg)
+    if not proxy_url:
+        return rc, out
+    # git clone 失败偶尔留下空目录，仅清理空目录后再重试
+    try:
+        if path.exists() and path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+    except OSError:
+        pass
+    rc2, out2 = gitops.clone(proxy_url, path, depth=0, timeout=300, git_exe=git_exe)
+    if rc2 == 0:
+        gitops.run_git(["remote", "set-url", "origin", url], path, timeout=20, git_exe=git_exe)
+        return rc2, out2
+    return rc, out + "\n" + out2
+
+
+def _fetch_with_fallback(path: Path, cfg: dict, git_exe: str) -> tuple[int, str]:
+    """git fetch origin；主地址失败时临时切换 gh-proxy 重试并恢复原 origin。"""
+    rc, out = gitops.run_git(["fetch", "origin"], path, timeout=180, git_exe=git_exe)
+    if rc == 0:
+        return rc, out
+    rc0, raw = gitops.run_git(["remote", "get-url", "origin"], path, timeout=20, git_exe=git_exe)
+    orig = _last_line(raw) if rc0 == 0 else ""
+    proxy_url = _proxy_git_url(orig, cfg)
+    if not proxy_url:
+        return rc, out
+    gitops.run_git(["remote", "set-url", "origin", proxy_url], path, timeout=20, git_exe=git_exe)
+    try:
+        rc2, out2 = gitops.run_git(["fetch", "origin"], path, timeout=180, git_exe=git_exe)
+    finally:
+        gitops.run_git(["remote", "set-url", "origin", orig], path, timeout=20, git_exe=git_exe)
+    return (rc2, out2) if rc2 == 0 else (rc, out + "\n" + out2)
+
+
+def _last_line(text: str) -> str:
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
 
 
 # ---------------- 差异比对 ----------------
@@ -416,7 +485,7 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
                 if path.exists() or dis_path.exists():
                     out_res["failed"].append({"name": name, "reason": "目录已存在"})
                     continue
-                rc, _ = gitops.clone(a["url"], path, depth=0, timeout=300, git_exe=git_exe)
+                rc, _ = _clone_with_fallback(a["url"], path, cfg, git_exe)
                 if rc != 0:
                     out_res["failed"].append({"name": name, "reason": "下载失败"})
                     continue
@@ -434,7 +503,7 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
                 out_res["failed"].append({"name": name, "reason": "目录不存在"})
                 continue
             if act == "update":
-                gitops.run_git(["fetch", "origin"], cur_path, timeout=180, git_exe=git_exe)
+                _fetch_with_fallback(cur_path, cfg, git_exe)
                 rc, _ = gitops.checkout(cur_path, a["commit"], timeout=60, git_exe=git_exe)
                 if rc != 0:
                     out_res["failed"].append({"name": name, "reason": "更新失败"})
@@ -462,7 +531,7 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
     core = diff.get("core") or {}
     if core.get("needed") and core.get("target_commit"):
         try:
-            gitops.run_git(["fetch", "origin"], comfy, timeout=180, git_exe=git_exe)
+            _fetch_with_fallback(comfy, cfg, git_exe)
             rc, _ = gitops.checkout(comfy, core["target_commit"], timeout=60, git_exe=git_exe)
             out_res["core"] = "ok" if rc == 0 else "failed"
         except Exception:  # noqa: BLE001

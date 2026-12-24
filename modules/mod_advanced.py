@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from core import config as config_mod
 from core import runtime
+from core.ui import card as _card, h2 as _h2, muted as _muted, row_label as _row_label
 from version import __version__
 
 TITLE = "高级设置"
@@ -89,32 +90,6 @@ _PREC_DESC = {
 }
 
 _COLLAPSE_TITLE = "显存与精度（不常用，默认自动）"
-
-
-def _h2(text: str) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setObjectName("H2")
-    return lbl
-
-
-def _muted(text: str = "") -> QLabel:
-    lbl = QLabel(text)
-    lbl.setObjectName("Muted")
-    lbl.setWordWrap(True)
-    return lbl
-
-
-def _card() -> QFrame:
-    f = QFrame()
-    f.setObjectName("Card")
-    return f
-
-
-def _row_label(text: str) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setObjectName("Muted")
-    lbl.setMinimumWidth(84)
-    return lbl
 
 
 def _set_combo_data(combo: QComboBox, value: str) -> None:

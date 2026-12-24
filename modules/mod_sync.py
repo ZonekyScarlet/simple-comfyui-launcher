@@ -1,67 +1,23 @@
-"""环境同步页：把当前 ComfyUI 内核 + git 插件清单手动发布到启动器仓库的 sync 分支，
-或检查远端快照并把当前环境同步到发布的版本。
+"""环境同步页：检查远端快照并把当前环境同步到发布的版本。
 
 学生端：检查更新 → 查看差异 → 确认同步（只增改，不动本地多出的插件，不提示）。
-老师端：选择发布目录 → 发布当前环境（手动触发）。
+发布端：由独立脚本 tools/publish_env.py 执行，启动器内不提供上传入口。
 """
 from __future__ import annotations
 
-import queue
-import socket
-import threading
-import traceback
-from pathlib import Path
-
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView,
+    QLabel, QMessageBox, QPushButton, QScrollArea,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from core import envsync
-from core.config import save_config
+from core import envsync, ui
+from core.bg import Bg as _Bg
+from core.ui import card as _card
 
 TITLE = "环境同步"
 ORDER = 7
-
-
-class _Bg:
-    def __init__(self, parent):
-        self._q: "queue.Queue" = queue.Queue()
-        self._timer = QTimer(parent)
-        self._timer.timeout.connect(self._drain)
-        self._timer.start(100)
-
-    def run(self, fn, callback, on_error=None) -> None:
-        def _target():
-            try:
-                self._q.put((callback, fn(), None))
-            except Exception as e:  # noqa: BLE001
-                self._q.put((on_error, None, str(e)))
-
-        threading.Thread(target=_target, daemon=True).start()
-
-    def _drain(self) -> None:
-        while True:
-            try:
-                cb, res, err = self._q.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                if err is not None:
-                    if cb is not None:
-                        cb(err)
-                elif cb is not None:
-                    cb(res)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-
-
-def _card() -> QFrame:
-    f = QFrame()
-    f.setObjectName("Card")
-    return f
 
 
 def _fmt_time(iso: str) -> str:
@@ -93,14 +49,14 @@ def register(app, panel) -> None:
     head = QLabel("环境同步")
     head.setObjectName("PageTitle")
     lay.addWidget(head)
-    sub = QLabel("把当前 ComfyUI 内核版本和插件清单发布到启动器仓库的 sync 分支，其他同学可一键同步到你的版本")
+    sub = QLabel("以启动器仓库 sync 分支发布的快照为准，一键把当前 ComfyUI 内核与插件对齐到该版本")
     sub.setObjectName("PageSub")
     sub.setWordWrap(True)
     lay.addWidget(sub)
 
     bg = _Bg(panel)
     st: dict = {
-        "busy_check": False, "busy_sync": False, "busy_pub": False,
+        "busy_check": False, "busy_sync": False,
         "current": None, "remote": None, "diff": None,
     }
 
@@ -184,7 +140,7 @@ def register(app, panel) -> None:
     sync_btn = QPushButton("同步到这个版本")
     sync_btn.setEnabled(False)
     sync_btn.setCursor(Qt.PointingHandCursor)
-    sync_btn.setToolTip("把内核版本与插件同步到最新快照（只增改，不动你本地额外装的插件）")
+    sync_btn.setToolTip("按快照对齐内核与插件 commit（可能高于或低于本地当前版本，不动你本地额外装的插件）")
     s_foot.addWidget(sync_btn)
     sync_status = QLabel("就绪")
     sync_status.setObjectName("Muted")
@@ -192,70 +148,12 @@ def register(app, panel) -> None:
     s_foot.addWidget(sync_status, 1)
     sv.addLayout(s_foot)
     lay.addWidget(sync_card)
-
-    # ---------- 发布区（老师端） ----------
-    pub_card = _card()
-    pv = QVBoxLayout(pub_card)
-    pv.setContentsMargins(20, 14, 20, 16)
-    pv.setSpacing(10)
-    p_title = QLabel("发布当前环境（手动）")
-    p_title.setObjectName("H2")
-    pv.addWidget(p_title)
-    p_hint = QLabel("点击发布后，会把当前内核提交与 git 插件清单（仓库地址、commit、启停状态）写入启动器仓库的 sync 分支并推送；"
-                    "不会上传模型、工作流和本地个人配置。")
-    p_hint.setObjectName("Muted")
-    p_hint.setWordWrap(True)
-    pv.addWidget(p_hint)
-
-    dir_row = QHBoxLayout()
-    dir_row.setSpacing(8)
-    dir_lbl = QLabel("发布仓库目录")
-    dir_lbl.setObjectName("Muted")
-    dir_row.addWidget(dir_lbl)
-    dir_edit = QLineEdit(str(sync_cfg.get("local_dir") or ""))
-    dir_edit.setPlaceholderText("启动器仓库的本地克隆目录，例如 D:\\Comfyui启动器项目\\.sync-repo")
-    dir_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    dir_row.addWidget(dir_edit, 1)
-    browse_btn = QPushButton("选择目录…")
-    browse_btn.setCursor(Qt.PointingHandCursor)
-    dir_row.addWidget(browse_btn)
-    pv.addLayout(dir_row)
-
-    p_foot = QHBoxLayout()
-    p_foot.setSpacing(10)
-    pub_btn = QPushButton("发布当前环境")
-    pub_btn.setCursor(Qt.PointingHandCursor)
-    p_foot.addWidget(pub_btn)
-    pub_status = QLabel("就绪")
-    pub_status.setObjectName("Muted")
-    pub_status.setWordWrap(True)
-    p_foot.addWidget(pub_status, 1)
-    pv.addLayout(p_foot)
-    lay.addWidget(pub_card)
     lay.addStretch(1)
 
     # ---------- 小工具 ----------
-    def _port_open() -> bool:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                return True
-        except OSError:
-            return False
-
-    def _comfy_running() -> bool:
-        try:
-            if getattr(getattr(app, "proc", None), "state", "") == "running":
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-        return _port_open()
-
     def _refresh_buttons() -> None:
-        base_busy = st["busy_check"] or st["busy_sync"] or st["busy_pub"]
+        base_busy = st["busy_check"] or st["busy_sync"]
         check_btn.setEnabled(not base_busy)
-        browse_btn.setEnabled(not base_busy)
-        pub_btn.setEnabled(not st["busy_pub"])
-        dir_edit.setEnabled(not st["busy_pub"])
         can_sync = (not base_busy) and bool(st.get("diff")) and bool(st["diff"].get("summary", {}).get("changes", 0) > 0)
         sync_btn.setEnabled(can_sync)
 
@@ -266,16 +164,17 @@ def register(app, panel) -> None:
         rows: list[tuple[str, str, str]] = []
         core = diff.get("core", {}) or {}
         if core.get("needed"):
-            rows.append(("切换内核", "ComfyUI 内核",
-                         f"{core.get('current_short') or '—'} → {core.get('target_short') or '—'}"))
+            rows.append(("对齐内核", "ComfyUI 内核",
+                         f"本地 {core.get('current_short') or '—'} → 快照 {core.get('target_short') or '—'}"))
         for a in diff.get("plugins") or []:
             act = a.get("action")
             name = a.get("name", "")
             if act == "install":
                 extra = "（同步后为禁用状态）" if a.get("target_disabled") else ""
-                rows.append(("安装插件", name, f"新增 {a.get('short', '')}{extra}"))
+                rows.append(("安装插件", name, f"快照新增 {a.get('short', '')}{extra}"))
             elif act == "update":
-                rows.append(("更新插件", name, f"{a.get('current_commit', '')} → {a.get('short', '')}"))
+                rows.append(("对齐版本", name,
+                             f"本地 {a.get('current_commit', '')} → 快照 {a.get('short', '')}"))
             elif act == "toggle":
                 rows.append(("禁用插件" if a.get("target_disabled") else "启用插件", name,
                              "同步后设为禁用" if a.get("target_disabled") else "同步后恢复启用"))
@@ -337,18 +236,18 @@ def register(app, panel) -> None:
             if s.get("install"):
                 parts.append(f"安装 {s.get('install')}")
             if s.get("update"):
-                parts.append(f"更新 {s.get('update')}")
+                parts.append(f"版本对齐 {s.get('update')}")
             if s.get("toggle"):
                 parts.append(f"启停 {s.get('toggle')}")
             if s.get("conflict"):
                 parts.append(f"跳过 {s.get('conflict')}")
-            sync_status.setText("发现可同步内容：" + "、".join(parts))
+            sync_status.setText("与发布快照存在差异：" + "、".join(parts))
         else:
             sync_status.setText("已是最新环境，无需同步" if not s.get("conflict") else "已是最新（有来源不同的插件被跳过）")
         _refresh_buttons()
 
     def _on_check(silent: bool = False) -> None:
-        if st["busy_check"] or st["busy_sync"] or st["busy_pub"]:
+        if st["busy_check"] or st["busy_sync"]:
             return
         st["busy_check"] = True
         if not silent:
@@ -365,30 +264,30 @@ def register(app, panel) -> None:
         _on_check(silent=False)
 
     def _on_sync() -> None:
-        if st["busy_sync"] or st["busy_check"] or st["busy_pub"]:
+        if st["busy_sync"] or st["busy_check"]:
             return
         diff = st.get("diff")
         target = st.get("remote")
         if not diff or not target or diff.get("summary", {}).get("changes", 0) <= 0:
             return
-        if _comfy_running():
+        if ui.comfy_running(app, port):
             QMessageBox.warning(panel, "请先停止 ComfyUI",
                                 "同步会切换内核版本与插件版本，请先停止 ComfyUI 再点「同步到这个版本」。")
             return
         s = diff.get("summary", {}) or {}
         lines = []
         if s.get("core_changed"):
-            lines.append("· 切换 ComfyUI 内核版本")
+            lines.append("· 对齐 ComfyUI 内核版本")
         if s.get("install"):
-            lines.append(f"· 安装 {s.get('install')} 个插件")
+            lines.append(f"· 安装 {s.get('install')} 个快照中的插件")
         if s.get("update"):
-            lines.append(f"· 更新 {s.get('update')} 个插件")
+            lines.append(f"· 将 {s.get('update')} 个插件对齐到快照 commit（可能回退本地较新版本）")
         if s.get("toggle"):
             lines.append(f"· 调整 {s.get('toggle')} 个插件的启停状态")
         if s.get("conflict"):
             lines.append(f"· 跳过 {s.get('conflict')} 个来源不同的插件")
-        text = ("确定把当前环境同步到发布的这个版本吗？\n\n" + "\n".join(lines) +
-                "\n\n只同步内核与 git 插件；不会改动你的模型、工作流和额外安装的插件。\n"
+        text = ("确定把当前环境对齐到发布快照吗？\n\n" + "\n".join(lines) +
+                "\n\n以仓库 sync 分支快照为准；只对齐内核与 git 插件，不会改动你的模型、工作流和额外安装的插件。\n"
                 "同步完成后需重启 ComfyUI 生效。")
         ans = QMessageBox.question(panel, "同步环境", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
         if ans != QMessageBox.Yes:
@@ -436,79 +335,9 @@ def register(app, panel) -> None:
         # 刷新当前环境与差异
         _on_check(silent=True)
 
-    def _on_browse() -> None:
-        start = dir_edit.text().strip() or str(Path.cwd())
-        d = QFileDialog.getExistingDirectory(panel, "选择发布仓库目录（启动器仓库本地克隆）", start)
-        if d:
-            dir_edit.setText(d)
-            sync_cfg["local_dir"] = d
-            try:
-                save_config(app.config)
-            except Exception:  # noqa: BLE001
-                pass
-
-    def _on_publish() -> None:
-        if st["busy_pub"]:
-            return
-        d = dir_edit.text().strip()
-        if not d:
-            QMessageBox.information(panel, "提示", "请先选择发布仓库目录（启动器仓库的本地克隆目录）。")
-            return
-        sync_cfg["local_dir"] = d
-        try:
-            save_config(app.config)
-        except Exception:  # noqa: BLE001
-            pass
-        ans = QMessageBox.question(
-            panel, "发布当前环境",
-            "确定把当前环境发布到 sync 分支吗？\n\n"
-            "会提交：内核版本 + git 插件清单（地址 / commit / 启停状态）。\n"
-            "不会上传模型、工作流和本地个人配置。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
-            return
-        st["busy_pub"] = True
-        pub_status.setText("正在生成快照并推送到 sync 分支，请稍候…")
-        _refresh_buttons()
-        bg.run(
-            lambda: envsync.publish(app.config),
-            _after_publish,
-            lambda err: _after_publish({"ok": False, "message": "发布过程出错"}),
-        )
-
-    def _after_publish(res: dict) -> None:
-        st["busy_pub"] = False
-        _refresh_buttons()
-        if not isinstance(res, dict):
-            res = {"ok": False, "message": "发布过程出错"}
-        if res.get("ok"):
-            snap = res.get("snapshot") or {}
-            core = snap.get("core", {}) or {}
-            cnt = snap.get("counts", {}) or {}
-            pub_status.setText(f"发布成功：{res.get('message', '')}（快照 {snap.get('snapshot_id', '')}）")
-            QMessageBox.information(
-                panel, "发布成功",
-                f"{res.get('message', '')}\n\n"
-                f"快照编号：{snap.get('snapshot_id', '')}\n"
-                f"内核：{core.get('short', '')}（{core.get('subject', '')}）\n"
-                f"插件：{cnt.get('plugins', len(snap.get('plugins', [])))} 个（禁用 {cnt.get('disabled', 0)} 个）\n\n"
-                "其他同学在「环境同步」里点「检查更新」即可同步。",
-            )
-            _on_check(silent=True)
-        else:
-            msg = str(res.get("message") or "发布失败")
-            pub_status.setText(f"发布失败：{msg}")
-            QMessageBox.warning(
-                panel, "发布失败",
-                msg + "\n\n请检查：\n· 发布目录是否为启动器仓库的本地克隆\n· 本机 Git 是否已登录 GitHub 且有推送权限\n· 仓库默认分支外是否允许创建 sync 分支",
-            )
-
     # ---------- 信号与初始化 ----------
     check_btn.clicked.connect(_on_check_click)
     sync_btn.clicked.connect(_on_sync)
-    browse_btn.clicked.connect(_on_browse)
-    pub_btn.clicked.connect(_on_publish)
     _refresh_buttons()
 
     # 首次进入：读取当前环境；auto_check 且配置了快照地址时静默检查远端

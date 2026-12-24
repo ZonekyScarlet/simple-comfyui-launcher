@@ -9,22 +9,19 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import os
-import queue
 import re
 import shutil
-import socket
-import threading
 import time
-import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from core import branding, gitops
+from core import branding, gitops, ui
+from core.bg import Bg as _Bg
 
 TITLE = "插件管理"
 ORDER = 2
@@ -35,41 +32,6 @@ _TONE_COLOR = {
     "info": "#5acbb1",
     "muted": "#8794a5",
 }
-
-
-class _Bg:
-    """后台任务：线程内只做计算和 git 操作，结果由主线程的 QTimer 取回。"""
-
-    def __init__(self, parent):
-        self._q: "queue.Queue" = queue.Queue()
-        self._timer = QTimer(parent)
-        self._timer.timeout.connect(self._drain)
-        self._timer.start(100)
-
-    def run(self, fn, callback, on_error=None) -> None:
-        def _target():
-            try:
-                res = fn()
-                self._q.put((callback, res, None))
-            except Exception as e:  # noqa: BLE001
-                self._q.put((on_error, None, str(e)))
-
-        threading.Thread(target=_target, daemon=True).start()
-
-    def _drain(self) -> None:
-        while True:
-            try:
-                cb, res, err = self._q.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                if err is not None:
-                    if cb is not None:
-                        cb(err)
-                elif cb is not None:
-                    cb(res)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
 
 
 # ---------------- 后台线程里的纯函数 ----------------
@@ -92,8 +54,8 @@ def _read_remote_url(path: Path) -> str | None:
 def _probe_plugin(path: Path, git_exe: str) -> dict:
     """探测单个插件目录的 git 状态，返回展示用摘要。
 
-    加速要点：每个插件只起 1 个 git 子进程（status --porcelain=v2 --branch 一次拿到
-    上游分支、领先/落后数量、是否有本地修改），远端地址直接读 .git/config。
+    加速要点：每个插件只起 2 个 git 子进程（status --porcelain=v2 --branch 拿上游与
+    修改状态，log -1 拿作者最后提交日期），远端地址直接读 .git/config。
     """
     try:
         if not gitops.is_repo(path):
@@ -101,6 +63,7 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
                 "is_git": False,
                 "status": "非 git 目录",
                 "tone": "muted",
+                "updated": "",
                 "detail": f"本地目录：{path}",
             }
         url = _read_remote_url(path)
@@ -145,10 +108,16 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
             status += " · 有本地修改"
             if tone == "ok":
                 tone = "info"
+        rc_dt, out_dt = gitops.run_git(
+            ["log", "-1", "--date=format-local:%Y-%m-%d", "--pretty=format:%ad"],
+            path, timeout=12, git_exe=git_exe,
+        )
+        updated = out_dt.strip()[:10] if (rc_dt == 0 and out_dt.strip()) else ""
         return {
             "is_git": True,
             "status": status,
             "tone": tone,
+            "updated": updated,
             "detail": url if url else f"本地目录：{path}",
         }
     except Exception:  # noqa: BLE001
@@ -156,6 +125,7 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
             "is_git": False,
             "status": "非 git 目录",
             "tone": "muted",
+            "updated": "",
             "detail": f"本地目录：{path}",
         }
 
@@ -163,7 +133,7 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
 def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
     """扫描 custom_nodes：忽略 __pycache__ 和以 "." 开头的目录，识别 .disabled 后缀。
 
-    每个 git 插件要跑 3 个 git 子进程，69 个插件串行约 14 秒；
+    每个 git 插件要跑 2 个 git 子进程（状态与作者提交日期）；
     这里用线程池并发探测（Windows 上主要是进程创建等待），通常 2-3 秒完成。
     """
     rows: list[dict] = []
@@ -198,6 +168,7 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
                 "is_git": False,
                 "status": "非 git 目录",
                 "tone": "muted",
+                "updated": "",
                 "detail": f"本地目录：{p}",
             }
         info.update({
@@ -340,24 +311,17 @@ def register(app, panel) -> None:
             btns["uninstall"].setEnabled(not busy)
 
     def _set_busy(text: str) -> None:
+        # 先主动清除焦点，避免禁用当前按钮时 Qt 把焦点甩到左侧导航，
+        # 导致 QScrollArea 的焦点跟随机制把列表滚动到最底部。
+        fw = app.focusWidget()
+        if fw is not None and panel.isAncestorOf(fw):
+            fw.clearFocus()
         st["busy"] = True
         _set_status(text)
         _apply_buttons()
 
-    def _comfy_running() -> bool:
-        try:
-            if getattr(getattr(app, "proc", None), "state", "") == "running":
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                return True
-        except OSError:
-            return False
-
     def _restart_suffix() -> str:
-        return "建议重启 ComfyUI 后生效" if _comfy_running() else "重启 ComfyUI 后生效"
+        return ui.restart_suffix(app, port)
 
     # ---------- 列表渲染（仅主线程） ----------
     def _clear_list() -> None:
@@ -409,6 +373,15 @@ def register(app, panel) -> None:
         status_item.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         left.addWidget(status_item)
 
+        updated = str(plugin.get("updated") or "")
+        if updated:
+            upd_lbl = QLabel(f"作者更新：{updated}")
+            upd_lbl.setStyleSheet(
+                f"color: {pal['muted']}; font-size: 11px;"
+                " background: transparent; border: none;"
+            )
+            left.addWidget(upd_lbl)
+
         detail = QLabel(plugin["detail"])
         detail.setObjectName("Muted")
         detail.setWordWrap(True)
@@ -446,6 +419,9 @@ def register(app, panel) -> None:
         return card, btns
 
     def _render(rows: list[dict], notice: str | None) -> None:
+        # 重建卡片前保存滚动位置，重建后恢复，避免列表重建改变浏览位置。
+        vbar = scroll.verticalScrollBar()
+        keep_scroll = vbar.value()
         _clear_list()
         st["rows"] = rows
         cards = []
@@ -469,6 +445,8 @@ def register(app, panel) -> None:
             list_lay.addWidget(empty)
         list_lay.addStretch(1)
         _apply_buttons()
+        if keep_scroll > 0:
+            vbar.setValue(min(keep_scroll, vbar.maximum()))
         if not st["busy"]:
             _set_status(notice if notice is not None else "就绪")
 

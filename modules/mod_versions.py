@@ -7,13 +7,9 @@
 """
 from __future__ import annotations
 
-import queue
-import socket
-import threading
-import traceback
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
@@ -21,7 +17,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from core import gitops
+from core import gitops, ui
+from core.bg import Bg as _Bg
 
 TITLE = "版本切换"
 ORDER = 4
@@ -29,41 +26,6 @@ ORDER = 4
 _TAG_LIMIT = 60
 _COMMIT_LIMIT = 40
 _HEADERS = ["版本 ID", "更新内容", "日期", "当前", "操作"]
-
-
-class _Bg:
-    """后台任务：线程内只做 git 操作，结果由主线程的 QTimer 取回。"""
-
-    def __init__(self, parent):
-        self._q: "queue.Queue" = queue.Queue()
-        self._timer = QTimer(parent)
-        self._timer.timeout.connect(self._drain)
-        self._timer.start(100)
-
-    def run(self, fn, callback, on_error=None) -> None:
-        def _target():
-            try:
-                res = fn()
-                self._q.put((callback, res, None))
-            except Exception as e:  # noqa: BLE001
-                self._q.put((on_error, None, str(e)))
-
-        threading.Thread(target=_target, daemon=True).start()
-
-    def _drain(self) -> None:
-        while True:
-            try:
-                cb, res, err = self._q.get_nowait()
-            except queue.Empty:
-                break
-            try:
-                if err is not None:
-                    if cb is not None:
-                        cb(err)
-                elif cb is not None:
-                    cb(res)
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
 
 
 # ---------------- 后台线程里的纯函数 ----------------
@@ -288,20 +250,8 @@ def register(app, panel) -> None:
     def _set_status(text: str) -> None:
         status_lbl.setText(text)
 
-    def _comfy_running() -> bool:
-        try:
-            if getattr(getattr(app, "proc", None), "state", "") == "running":
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-                return True
-        except OSError:
-            return False
-
     def _restart_suffix() -> str:
-        return "建议重启 ComfyUI 后生效" if _comfy_running() else "重启 ComfyUI 后生效"
+        return ui.restart_suffix(app, port)
 
     def _apply_enabled() -> None:
         busy = st["busy"]
