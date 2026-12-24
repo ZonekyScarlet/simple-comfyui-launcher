@@ -1,0 +1,564 @@
+{
+  "schema": 1,
+  "snapshot_id": "20261224_133838",
+  "created_at": "2026-12-24T13:38:38+08:00",
+  "core": {
+    "branch": "master",
+    "commit": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def",
+    "short": "a75193d3f",
+    "date": "2026-12-19 03:03:43",
+    "subject": "ComfyUI v0.49.3"
+  },
+  "plugins": [
+    {
+      "name": "cg-use-everywhere",
+      "url": "https://github.com/chrisgoringe/cg-use-everywhere",
+      "commit": "1ea3fcf5ce5d907772f9b2610bc7431a6239d1f8",
+      "short": "1ea3fcf",
+      "disabled": false
+    },
+    {
+      "name": "comfy-image-saver",
+      "url": "https://github.com/giriss/comfy-image-saver",
+      "commit": "c6223965d45871d1ff2931b6ac9518a13947c920",
+      "short": "c622396",
+      "disabled": false
+    },
+    {
+      "name": "ComfyMath",
+      "url": "https://github.com/evanspearman/ComfyMath",
+      "commit": "c01177221c31b8e5fbc062778fc8254aeb541638",
+      "short": "c011772",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Chinese-Translation",
+      "url": "https://github.com/a63976659/ComfyUI-Chinese-Translation.git",
+      "commit": "4c6c6a147b416a313fbffdd299af8a2c8a6750a8",
+      "short": "4c6c6a1",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Crystools",
+      "url": "https://github.com/crystian/ComfyUI-Crystools",
+      "commit": "2f18256c5b5063937106f29a8e0a7db3ae3869b7",
+      "short": "2f18256",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Custom-Scripts",
+      "url": "https://github.com/pythongosssss/ComfyUI-Custom-Scripts",
+      "commit": "77b90f5631bbcea59506f5871fd1c8d7e617e961",
+      "short": "77b90f5",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Easy-Use",
+      "url": "https://github.com/yolain/ComfyUI-Easy-Use",
+      "commit": "f141539dfea4e69ac742967d5380cf97d60c007d",
+      "short": "f141539",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-EditUtils",
+      "url": "https://github.com/lrzjason/ComfyUI-EditUtils.git",
+      "commit": "aedff84e01cd96592474b83fc7be26255c0fb618",
+      "short": "aedff84",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-enricos-nodes",
+      "url": "https://github.com/erosDiffusion/ComfyUI-enricos-nodes",
+      "commit": "e87522646d95c74dc2d2de5d65404338a54843fb",
+      "short": "e875226",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Frame-Interpolation",
+      "url": "https://github.com/Fannovel16/ComfyUI-Frame-Interpolation",
+      "commit": "26545cc2dd95bc3d27f056016300673bdeee78f5",
+      "short": "26545cc",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-GGUF",
+      "url": "https://github.com/city96/ComfyUI-GGUF",
+      "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
+      "short": "6ea2651",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-H3-LongVideo",
+      "url": "https://github.com/Zzz1phyrf/ComfyUI-H3-LongVideo.git",
+      "commit": "70b9af015c4bd01a99c460ec37b976a3829d4e11",
+      "short": "70b9af0",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Impact-Pack",
+      "url": "https://github.com/ltdrdata/ComfyUI-Impact-Pack",
+      "commit": "429d0159ad429e64d2b3916e6e7be9c22d025c3c",
+      "short": "429d015",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Impact-Subpack",
+      "url": "https://github.com/ltdrdata/ComfyUI-Impact-Subpack",
+      "commit": "50c7b71a6a224734cc9b21963c6d1926816a97f1",
+      "short": "50c7b71",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Index-TTS",
+      "url": "https://github.com/chenpipi0807/ComfyUI-Index-TTS.git",
+      "commit": "2bff8b03332f231db11f129175d3d7496a653c42",
+      "short": "2bff8b0",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Inpaint-CropAndStitch",
+      "url": "https://github.com/lquesada/ComfyUI-Inpaint-CropAndStitch",
+      "commit": "00d4776c52d84ce150ce5fe50bf90f956db02a4c",
+      "short": "00d4776",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-inpaint-nodes",
+      "url": "https://github.com/Acly/comfyui-inpaint-nodes",
+      "commit": "5b7681746fe19e563113d27366ba85236bc1ba5b",
+      "short": "5b76817",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Inspire-Pack",
+      "url": "https://github.com/ltdrdata/ComfyUI-Inspire-Pack",
+      "commit": "d23db9aa544de9a6d4c609cb7005fa9e0d42031d",
+      "short": "d23db9a",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Inspyrenet-Rembg",
+      "url": "https://github.com/john-mnz/ComfyUI-Inspyrenet-Rembg",
+      "commit": "87ac452ef1182e8f35f59b04010158d74dcefd06",
+      "short": "87ac452",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-JoyCaption",
+      "url": "https://github.com/1038lab/ComfyUI-JoyCaption.git",
+      "commit": "a0e9f0a17a5deb933fef341e2c7b0131e4f83c8a",
+      "short": "a0e9f0a",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-KJNodes",
+      "url": "https://github.com/kijai/ComfyUI-KJNodes",
+      "commit": "7e3db9e2f50d5ac05dfe1d317fdd8baaf10c6365",
+      "short": "7e3db9e",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-krea2edit",
+      "url": "https://github.com/lbouaraba/comfyui-krea2edit.git",
+      "commit": "13ef60f20828949becada815d3cbc371eb5ccaab",
+      "short": "13ef60f",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-layerdiffuse",
+      "url": "https://github.com/huchenlei/ComfyUI-layerdiffuse",
+      "commit": "b4f6a9e024064a4489f774a8b91049ce0b606ea3",
+      "short": "b4f6a9e",
+      "disabled": false
+    },
+    {
+      "name": "comfyUI-llama-TE",
+      "url": "https://github.com/tl2012tl/comfyUI-llama-TE.git",
+      "commit": "44f068d95083491fad75ba17b6f891af138e394b",
+      "short": "44f068d",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-LTXVideo",
+      "url": "https://github.com/Lightricks/ComfyUI-LTXVideo",
+      "commit": "3b9c5cde4700917074823d45e25401d81049f8fc",
+      "short": "3b9c5cd",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Manager",
+      "url": "https://github.com/ltdrdata/ComfyUI-Manager",
+      "commit": "be9158f08132228d9319be1345530a9719c1982a",
+      "short": "be9158f",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-MelBandRoFormer",
+      "url": "https://github.com/kijai/ComfyUI-MelBandRoFormer.git",
+      "commit": "92c86854e6654f4aacc97484471af95c98ea16d4",
+      "short": "92c8685",
+      "disabled": false
+    },
+    {
+      "name": "Comfyui-Memory_Cleanup",
+      "url": "https://github.com/LAOGOU-666/Comfyui-Memory_Cleanup.git",
+      "commit": "58de13a6090e04408e343501ff8902c034d9f518",
+      "short": "58de13a",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-MemoryCleaner",
+      "url": "https://github.com/eddyhhlure1Eddy/ComfyUI-MemoryCleaner",
+      "commit": "6ff10c1ec7aa25cce2e10311f004df60426cb1a7",
+      "short": "6ff10c1",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-MingNodes",
+      "url": "https://github.com/mingsky-ai/ComfyUI-MingNodes",
+      "commit": "afaee2c3edb40bc0d585f0597ba234dcd1041657",
+      "short": "afaee2c",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-MOSS-Merge-Presets",
+      "url": "https://github.com/slmonker/ComfyUI-MOSS-Merge-Presets.git",
+      "commit": "64084e8c889401e60aed77ebcf5140adef8e95c2",
+      "short": "64084e8",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-OpenPose-Studio",
+      "url": "https://github.com/andreszs/ComfyUI-OpenPose-Studio.git",
+      "commit": "f61ac04cb65a325568584837cd4205431648c7cc",
+      "short": "f61ac04",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-PromptRelay",
+      "url": "https://github.com/kijai/ComfyUI-PromptRelay.git",
+      "commit": "ca5d4e3edb6abd9c2a4c68a3a6798eec1980f450",
+      "short": "ca5d4e3",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Qwen3VL-DP",
+      "url": "https://github.com/paolaoshi/ComfyUI-Qwen3VL-DP.git",
+      "commit": "5b8b06cf25e3c4b90e9288db52ef31a8b9d31c8c",
+      "short": "5b8b06c",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-qwenmultiangle",
+      "url": "https://github.com/jtydhr88/ComfyUI-qwenmultiangle.git",
+      "commit": "bf8d032a36f1b78296568cda939418b88f0950b3",
+      "short": "bf8d032",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-QwenVL",
+      "url": "https://github.com/1038lab/ComfyUI-QwenVL",
+      "commit": "1b67b443918801f571714bab636edc1845b7002a",
+      "short": "1b67b44",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-reactor-node",
+      "url": "https://github.com/Gourieff/comfyui-reactor-node",
+      "commit": "b3d85c761c5c8d113d0ad6e8845996cc83215d29",
+      "short": "b3d85c7",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-ReservedVRAM",
+      "url": "https://github.com/Windecay/ComfyUI-ReservedVRAM.git",
+      "commit": "cd9f1911d960e3d31b3908867c638a19e5d42af3",
+      "short": "cd9f191",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-RMBG",
+      "url": "https://github.com/1038lab/ComfyUI-RMBG",
+      "commit": "f3141e302dbc30d572c5d8fb46ced7815a99b40d",
+      "short": "f3141e3",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-SCAIL-Pose",
+      "url": "https://github.com/kijai/ComfyUI-SCAIL-Pose.git",
+      "commit": "1db9ac3b44b93c336402512c118d35a89a0bee58",
+      "short": "1db9ac3",
+      "disabled": false
+    },
+    {
+      "name": "Comfyui-SecNodes",
+      "url": "https://github.com/9nate-drake/Comfyui-SecNodes",
+      "commit": "af39e6260bc414873fbb2dc8df355904d1609754",
+      "short": "af39e62",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-SeedVR2_VideoUpscaler",
+      "url": "https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
+      "commit": "4490bd1f482e026674543386bb2a4d176da245b9",
+      "short": "4490bd1",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-segment-anything-2",
+      "url": "https://github.com/kijai/ComfyUI-segment-anything-2",
+      "commit": "0c35fff5f382803e2310103357b5e985f5437f32",
+      "short": "0c35fff",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-SelfLift",
+      "url": "https://github.com/facok/comfyui-SelfLift.git",
+      "commit": "835c3cf7919410f71f414688f049c6ca497789d0",
+      "short": "835c3cf",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-sortlist",
+      "url": "https://github.com/huyl3-cpu/comfyui-sortlist.git",
+      "commit": "7702d9b21dca6a67725562588236420b8257edec",
+      "short": "7702d9b",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-SoundFlow",
+      "url": "https://github.com/fsfnet/ComfyUI-SoundFlow.git",
+      "commit": "a84992bc7f615c34af4abc16d46aeb668ca68362",
+      "short": "a84992b",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-SUPIR",
+      "url": "https://github.com/kijai/ComfyUI-SUPIR",
+      "commit": "99d49e912c905ce1aaf7d15898f550b40fb3e6cc",
+      "short": "99d49e9",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-tooling-nodes",
+      "url": "https://github.com/Acly/comfyui-tooling-nodes",
+      "commit": "4d5ee9add6f7775085d868f079a9cdfdcf1382c2",
+      "short": "4d5ee9a",
+      "disabled": false
+    },
+    {
+      "name": "comfyui-various",
+      "url": "https://github.com/jamesWalker55/comfyui-various",
+      "commit": "5bd85aaf7616878471469c4ec7e11bbd0cef3bf2",
+      "short": "5bd85aa",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-VideoHelperSuite",
+      "url": "https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite",
+      "commit": "4d907bee61e92c2e65af3bd6383a4e4d356126d1",
+      "short": "4d907be",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-WanAnimatePreprocess",
+      "url": "https://github.com/kijai/ComfyUI-WanAnimatePreprocess.git",
+      "commit": "0e0b6a2a555625acf4d4aefb780e27d06937132f",
+      "short": "0e0b6a2",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-WanVideoWrapper",
+      "url": "https://github.com/kijai/ComfyUI-WanVideoWrapper",
+      "commit": "088128b224242e110d3906c6750e9a3a348a659b",
+      "short": "088128b",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-WD14-Tagger",
+      "url": "https://github.com/pythongosssss/ComfyUI-WD14-Tagger",
+      "commit": "9e0a6e700299182fc05c58b62e7ad9f72182a78b",
+      "short": "9e0a6e7",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-YCNodes-MiniMax-H3",
+      "url": "https://github.com/yichengup/ComfyUI-YCNodes-MiniMax-H3.git",
+      "commit": "efbe83f69ffa97a251a575ce42edc7bf8005da0c",
+      "short": "efbe83f",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_Comfyroll_CustomNodes",
+      "url": "https://github.com/Suzie1/ComfyUI_Comfyroll_CustomNodes",
+      "commit": "d78b780ae43fcf8c6b7c6505e6ffb4584281ceca",
+      "short": "d78b780",
+      "disabled": false
+    },
+    {
+      "name": "comfyui_controlnet_aux",
+      "url": "https://github.com/Fannovel16/comfyui_controlnet_aux",
+      "commit": "c2655d2970d810d8a3d71deed204cdf416b66132",
+      "short": "c2655d2",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_essentials",
+      "url": "https://github.com/cubiq/ComfyUI_essentials",
+      "commit": "9d9f4bedfc9f0321c19faf71855e228c93bd0dc9",
+      "short": "9d9f4be",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_FaceAnalysis",
+      "url": "https://github.com/cubiq/ComfyUI_FaceAnalysis",
+      "commit": "8846653446a6b13582da11793faf950325a398e0",
+      "short": "8846653",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_Fill-Nodes",
+      "url": "https://github.com/filliptm/ComfyUI_Fill-Nodes",
+      "commit": "d2453f02a1b8a03570e9855af8f5796fa40ea7d9",
+      "short": "d2453f0",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_InstantID",
+      "url": "https://github.com/cubiq/ComfyUI_InstantID",
+      "commit": "72495e806bc2ab9c41581e15ccaa1bcf83c477e8",
+      "short": "72495e8",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_IPAdapter_plus",
+      "url": "https://github.com/cubiq/ComfyUI_IPAdapter_plus",
+      "commit": "a0f451a5113cf9becb0847b92884cb10cbdec0ef",
+      "short": "a0f451a",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_LayerStyle",
+      "url": "https://github.com/chflame163/ComfyUI_LayerStyle",
+      "commit": "653b30c06af3804e30010560d67bf78deadf4786",
+      "short": "653b30c",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_LayerStyle_Advance",
+      "url": "https://github.com/chflame163/ComfyUI_LayerStyle_Advance",
+      "commit": "ffc35d0ff3121dc59493ab4206e07c4cdc39af4b",
+      "short": "ffc35d0",
+      "disabled": false
+    },
+    {
+      "name": "Comfyui_LG_Tools",
+      "url": "https://github.com/LAOGOU-666/Comfyui_LG_Tools.git",
+      "commit": "8606cd06eae3c407a8fb74f70772602f3aab9ee9",
+      "short": "8606cd0",
+      "disabled": false
+    },
+    {
+      "name": "Comfyui_Minimax_h3_latent_Upscaler",
+      "url": "https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler.git",
+      "commit": "f34cadb19f10fee7e36091b690cac39b4eb40573",
+      "short": "f34cadb",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_MiniMaxH3_Director",
+      "url": "https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git",
+      "commit": "b20e06550cd06a6634533e391eda3088060ed23e",
+      "short": "b20e065",
+      "disabled": false
+    },
+    {
+      "name": "comfyui_scail2_multi_cond",
+      "url": "https://github.com/TTPlanetPig/comfyui_scail2_multi_cond.git",
+      "commit": "aac331566ea0fa23af89b63bfc83e533577b05e6",
+      "short": "aac3315",
+      "disabled": false
+    },
+    {
+      "name": "comfyui_segment_anything",
+      "url": "https://github.com/storyicon/comfyui_segment_anything",
+      "commit": "ab6395596399d5048639cdab7e44ec9fae857a93",
+      "short": "ab63955",
+      "disabled": false
+    },
+    {
+      "name": "Comfyui_TTP_Toolset",
+      "url": "https://github.com/TTPlanetPig/Comfyui_TTP_Toolset.git",
+      "commit": "c8889e40e90e293226cc6810c7d27b9c17300da6",
+      "short": "c8889e4",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI_UltimateSDUpscale",
+      "url": "https://github.com/ssitu/ComfyUI_UltimateSDUpscale",
+      "commit": "a5547db9e1d07d3318bb21e9e9c474f4c1e9c8df",
+      "short": "a5547db",
+      "disabled": false
+    },
+    {
+      "name": "DZ-FaceDetailer",
+      "url": "https://github.com/nicofdga/DZ-FaceDetailer",
+      "commit": "7c9ab325ad753b477029fe7ce9941c9d7fbfd9f6",
+      "short": "7c9ab32",
+      "disabled": false
+    },
+    {
+      "name": "facerestore_cf",
+      "url": "https://github.com/mav-rik/facerestore_cf",
+      "commit": "ff4d7a5c102441d8f058dd6135797ffb57b6c6ad",
+      "short": "ff4d7a5",
+      "disabled": false
+    },
+    {
+      "name": "Goohai-MiniMax-H3_Integration",
+      "url": "https://github.com/goohai/Goohai-MiniMax-H3_Integration.git",
+      "commit": "2ae83e4f0f7781604e9c0ad9ec2348b0f1e30c21",
+      "short": "2ae83e4",
+      "disabled": false
+    },
+    {
+      "name": "Goohaitools-comfyui",
+      "url": "https://github.com/goohai/Goohaitools-comfyui.git",
+      "commit": "70b3d878b6ed4c973a5d588cfc53d1e8c49c6897",
+      "short": "70b3d87",
+      "disabled": false
+    },
+    {
+      "name": "PuLID_ComfyUI",
+      "url": "https://github.com/cubiq/PuLID_ComfyUI",
+      "commit": "93e0c4c226b87b23c0009d671978bad0e77289ff",
+      "short": "93e0c4c",
+      "disabled": false
+    },
+    {
+      "name": "rgthree-comfy",
+      "url": "https://github.com/rgthree/rgthree-comfy",
+      "commit": "bc48c6aaeca87bedbc14245d89f9bc6be37a630e",
+      "short": "bc48c6a",
+      "disabled": false
+    },
+    {
+      "name": "was-node-suite-comfyui",
+      "url": "https://github.com/ltdrdata/was-node-suite-comfyui",
+      "commit": "44de705818d4663fefefde57ffe0ea5a9ea39df4",
+      "short": "44de705",
+      "disabled": false
+    },
+    {
+      "name": "WhatDreamsCost-ComfyUI",
+      "url": "https://github.com/WhatDreamsCost/WhatDreamsCost-ComfyUI.git",
+      "commit": "a3c809c8b593a74c2ddcd6c1f83ad85ebebe3c64",
+      "short": "a3c809c",
+      "disabled": false
+    }
+  ],
+  "counts": {
+    "plugins": 78,
+    "disabled": 0
+  }
+}
