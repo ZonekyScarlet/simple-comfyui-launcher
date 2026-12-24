@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "snapshot_id": "20261224_133838",
-  "created_at": "2026-12-24T13:38:38+08:00",
+  "snapshot_id": "20261224_142906",
+  "created_at": "2026-12-24T14:29:06+08:00",
   "core": {
     "branch": "master",
     "commit": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def",
@@ -34,8 +34,8 @@
     {
       "name": "ComfyUI-Chinese-Translation",
       "url": "https://github.com/a63976659/ComfyUI-Chinese-Translation.git",
-      "commit": "4c6c6a147b416a313fbffdd299af8a2c8a6750a8",
-      "short": "4c6c6a1",
+      "commit": "58baa6e3db51039e1c025016139e6234deb56939",
+      "short": "58baa6e",
       "disabled": false
     },
     {
@@ -55,8 +55,8 @@
     {
       "name": "ComfyUI-Easy-Use",
       "url": "https://github.com/yolain/ComfyUI-Easy-Use",
-      "commit": "f141539dfea4e69ac742967d5380cf97d60c007d",
-      "short": "f141539",
+      "commit": "f552f400d00bd4d5f9b87fde72ec5759a7626a10",
+      "short": "f552f40",
       "disabled": false
     },
     {
@@ -85,13 +85,6 @@
       "url": "https://github.com/city96/ComfyUI-GGUF",
       "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
       "short": "6ea2651",
-      "disabled": false
-    },
-    {
-      "name": "ComfyUI-H3-LongVideo",
-      "url": "https://github.com/Zzz1phyrf/ComfyUI-H3-LongVideo.git",
-      "commit": "70b9af015c4bd01a99c460ec37b976a3829d4e11",
-      "short": "70b9af0",
       "disabled": false
     },
     {
@@ -398,8 +391,8 @@
     {
       "name": "comfyui_controlnet_aux",
       "url": "https://github.com/Fannovel16/comfyui_controlnet_aux",
-      "commit": "c2655d2970d810d8a3d71deed204cdf416b66132",
-      "short": "c2655d2",
+      "commit": "31f5a0558a8453ba1305d5fc10b4f75ed8f82b7c",
+      "short": "31f5a05",
       "disabled": false
     },
     {
@@ -440,15 +433,15 @@
     {
       "name": "ComfyUI_LayerStyle",
       "url": "https://github.com/chflame163/ComfyUI_LayerStyle",
-      "commit": "653b30c06af3804e30010560d67bf78deadf4786",
-      "short": "653b30c",
+      "commit": "51063f76d61af469e964a1d6b812f9099b69e5c3",
+      "short": "51063f7",
       "disabled": false
     },
     {
       "name": "ComfyUI_LayerStyle_Advance",
       "url": "https://github.com/chflame163/ComfyUI_LayerStyle_Advance",
-      "commit": "ffc35d0ff3121dc59493ab4206e07c4cdc39af4b",
-      "short": "ffc35d0",
+      "commit": "14f10f6c8cda9ab3f7747579b61186b61f10d5d6",
+      "short": "14f10f6",
       "disabled": false
     },
     {
@@ -468,8 +461,8 @@
     {
       "name": "ComfyUI_MiniMaxH3_Director",
       "url": "https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director.git",
-      "commit": "b20e06550cd06a6634533e391eda3088060ed23e",
-      "short": "b20e065",
+      "commit": "6aad6daaa8b80f4231ba624a5a85bcaf4df9fe26",
+      "short": "6aad6da",
       "disabled": false
     },
     {
@@ -517,15 +510,15 @@
     {
       "name": "Goohai-MiniMax-H3_Integration",
       "url": "https://github.com/goohai/Goohai-MiniMax-H3_Integration.git",
-      "commit": "2ae83e4f0f7781604e9c0ad9ec2348b0f1e30c21",
-      "short": "2ae83e4",
+      "commit": "6ac0f73162c78a9ca90c3b7f50d496054181a9b1",
+      "short": "6ac0f73",
       "disabled": false
     },
     {
       "name": "Goohaitools-comfyui",
       "url": "https://github.com/goohai/Goohaitools-comfyui.git",
-      "commit": "70b3d878b6ed4c973a5d588cfc53d1e8c49c6897",
-      "short": "70b3d87",
+      "commit": "bf748a88d6bbb3398b1084ab0719fdf5705405ef",
+      "short": "bf748a8",
       "disabled": false
     },
     {
@@ -538,8 +531,8 @@
     {
       "name": "rgthree-comfy",
       "url": "https://github.com/rgthree/rgthree-comfy",
-      "commit": "bc48c6aaeca87bedbc14245d89f9bc6be37a630e",
-      "short": "bc48c6a",
+      "commit": "274be266c91a00b99123230ba6b7cba210e48fd5",
+      "short": "274be26",
       "disabled": false
     },
     {
@@ -558,7 +551,7 @@
     }
   ],
   "counts": {
-    "plugins": 78,
+    "plugins": 77,
     "disabled": 0
   }
 }
