@@ -1,11 +1,14 @@
 """运行时能力：硬件检测与自动启动参数（不依赖 Qt，便于测试）。"""
 from __future__ import annotations
 
+import ctypes
+import json
 import os
 import shlex
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -189,30 +192,120 @@ def comfy_python(cfg: dict) -> Path:
     return py if py.is_absolute() else root / py
 
 
+def resolve_bundle_root(path: str, python_exe: str = "") -> str:
+    """在当前目录与上一层中自动定位整合包根目录（ComfyUI/main.py + Python）。"""
+    original = os.path.normpath(str(path or ""))
+    if not original:
+        return ""
+    try:
+        base = Path(original).resolve()
+    except OSError:
+        return original
+    py_rel = Path(str(python_exe or "python\\python.exe"))
+    py_names = (
+        "python/python.exe", "python_embeded/python.exe", "python_embedded/python.exe",
+        "ComfyUI/venv/Scripts/python.exe", "ComfyUI/.venv/Scripts/python.exe", "venv/Scripts/python.exe",
+    )
+    fallback = ""
+    for cand in (base, base.parent):
+        if not cand.is_dir():
+            continue
+        if not any((cand / n / "main.py").is_file() for n in ("ComfyUI", "comfyui")):
+            continue
+        has_py = any((cand / rel).is_file() for rel in py_names) or (py_rel.is_absolute() and py_rel.is_file())
+        if has_py:
+            return os.path.normpath(str(cand))
+        if not fallback:
+            fallback = os.path.normpath(str(cand))
+    return fallback or original
+
+
+_TORCH_LOCK = threading.Lock()
+_TORCH_COND = threading.Condition(_TORCH_LOCK)
+_TORCH_CACHE: dict[str, tuple[float, dict]] = {}
+_TORCH_RUNNING: set[str] = set()
+_TORCH_TTL = 5.0
+
+_TORCH_META_CODE = r'''
+import importlib.metadata as m, importlib.util as u, json, re
+from pathlib import Path
+d = {"torch": "", "cuda": "", "xformers": "", "avail": False}
+try:
+    v = m.version("torch")
+    d["torch"] = v
+    cuda = ""
+    mm = re.search(r"\+cu(\d+)(\d)", v)
+    if mm:
+        cuda = mm.group(1) + "." + mm.group(2)
+    if not cuda:
+        try:
+            spec = u.find_spec("torch")
+            loc = list(spec.submodule_search_locations or [])[0] if spec else ""
+            if loc:
+                txt = Path(loc, "version.py").read_text(encoding="utf-8")
+                mc = re.search(r"(?m)^cuda\s*(?::[^=\n]+)?=\s*['\"]([^'\"]+)", txt)
+                if mc:
+                    cuda = mc.group(1)
+        except Exception:
+            pass
+    d["cuda"] = cuda
+    d["avail"] = bool(cuda)
+except Exception:
+    pass
+try:
+    d["xformers"] = m.version("xformers")
+except Exception:
+    pass
+print("TORCHMETA|" + json.dumps(d))
+'''
+
+
 def detect_torch(cfg: dict) -> dict:
-    """通过整合包自带 Python 检测 torch 信息（较慢，建议放后台线程）。"""
+    """检测 torch / CUDA / xformers 版本：只读元数据，不 import torch，避免启动时 CPU/内存尖峰。"""
     py = comfy_python(cfg)
     if not py.exists():
-        return {"error": "找不到 python"}
-    code = (
-        "import torch\n"
-        "print('TORCH|' + torch.__version__)\n"
-        "print('CUDA|' + (torch.version.cuda or ''))\n"
-        "print('AVAIL|' + str(int(torch.cuda.is_available())))\n"
-    )
-    rc, out = _run([str(py), "-c", code], timeout=30)
-    info = {"version": "", "cuda": "", "available": False}
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("TORCH|"):
-            info["version"] = line[6:].strip()
-        elif line.startswith("CUDA|"):
-            info["cuda"] = line[5:].strip()
-        elif line.startswith("AVAIL|"):
-            info["available"] = line[6:].strip() == "1"
-    if not info["version"]:
-        return {"error": "检测失败"}
-    return info
+        return {"error": "找不到 python", "xformers": ""}
+    key = str(py)
+    with _TORCH_COND:
+        hit = _TORCH_CACHE.get(key)
+        if hit and time.time() - hit[0] < _TORCH_TTL:
+            return dict(hit[1])
+        while key in _TORCH_RUNNING:
+            _TORCH_COND.wait(timeout=3.0)
+            hit = _TORCH_CACHE.get(key)
+            if hit:
+                return dict(hit[1])
+        _TORCH_RUNNING.add(key)
+    result: dict = {"version": "", "cuda": "", "available": False, "xformers": ""}
+    try:
+        _rc, out = _run([str(py), "-c", _TORCH_META_CODE], timeout=30)
+        data: dict = {}
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("TORCHMETA|"):
+                try:
+                    data = json.loads(s[len("TORCHMETA|"):])
+                except Exception:  # noqa: BLE001
+                    data = {}
+                break
+        version = str(data.get("torch") or "")
+        if version:
+            result = {
+                "version": version,
+                "cuda": str(data.get("cuda") or ""),
+                "available": bool(data.get("avail")),
+                "xformers": str(data.get("xformers") or ""),
+            }
+        else:
+            result = {"error": "检测失败", "xformers": str(data.get("xformers") or "")}
+    except Exception:  # noqa: BLE001
+        result = {"error": "检测失败", "xformers": ""}
+    finally:
+        with _TORCH_COND:
+            _TORCH_CACHE[key] = (time.time(), dict(result))
+            _TORCH_RUNNING.discard(key)
+            _TORCH_COND.notify_all()
+    return dict(result)
 
 
 def check_dependencies(cfg: dict) -> list[tuple[str, bool, str]]:
@@ -243,6 +336,84 @@ def check_dependencies(cfg: dict) -> list[tuple[str, bool, str]]:
 
 _CPU_LOCK = threading.Lock()
 _CPU_PREV: list[int] | None = None
+_CPU_PDH: dict | None = None
+_CPU_PDH_TRIED = False
+
+_PDH_FMT_DOUBLE = 0x00000200
+_PDH_COUNTER_UTILITY = r"\Processor Information(_Total)\% Processor Utility"
+
+
+class _PdhFmtCounterValue(ctypes.Structure):
+    class _U(ctypes.Union):
+        _fields_ = [
+            ("doubleValue", ctypes.c_double),
+            ("longValue", ctypes.c_long),
+            ("largeValue", ctypes.c_longlong),
+            ("WideStringValue", ctypes.c_wchar_p),
+        ]
+
+    _anonymous_ = ("u",)
+    _fields_ = [("CStatus", ctypes.c_uint32), ("u", _U)]
+
+
+def _init_cpu_pdh() -> dict | None:
+    """打开与任务管理器同源的 % Processor Utility 计数器；不可用时返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        pdh = ctypes.WinDLL("pdh")
+        pdh.PdhOpenQueryW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        pdh.PdhOpenQueryW.restype = ctypes.c_long
+        pdh.PdhAddEnglishCounterW.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ]
+        pdh.PdhAddEnglishCounterW.restype = ctypes.c_long
+        pdh.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+        pdh.PdhCollectQueryData.restype = ctypes.c_long
+        pdh.PdhGetFormattedCounterValue.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(_PdhFmtCounterValue),
+        ]
+        pdh.PdhGetFormattedCounterValue.restype = ctypes.c_long
+        hq = ctypes.c_void_p()
+        if pdh.PdhOpenQueryW(None, None, ctypes.byref(hq)) != 0:
+            return None
+        hc = ctypes.c_void_p()
+        if pdh.PdhAddEnglishCounterW(hq, _PDH_COUNTER_UTILITY, None, ctypes.byref(hc)) != 0:
+            return None
+        pdh.PdhCollectQueryData(hq)  # 先采一次基线，下一次读取才有可用的区间值
+        return {"pdh": pdh, "hq": hq, "hc": hc, "last_ts": time.monotonic(), "last_val": None}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _pdh_cpu_percent() -> float | None:
+    global _CPU_PDH, _CPU_PDH_TRIED
+    with _CPU_LOCK:
+        if not _CPU_PDH_TRIED:
+            _CPU_PDH_TRIED = True
+            _CPU_PDH = _init_cpu_pdh()
+        st = _CPU_PDH
+        if st is None:
+            return None
+        now = time.monotonic()
+        if st["last_val"] is None and now - st["last_ts"] < 0.2:
+            return None
+        try:
+            if st["pdh"].PdhCollectQueryData(st["hq"]) != 0:
+                return None
+            val = _PdhFmtCounterValue()
+            rc = st["pdh"].PdhGetFormattedCounterValue(
+                st["hc"], _PDH_FMT_DOUBLE, None, ctypes.byref(val)
+            )
+            if rc != 0 or val.CStatus != 0:
+                return None
+            v = max(0.0, min(100.0, float(val.doubleValue)))
+            st["last_ts"] = now
+            st["last_val"] = v
+            return v
+        except Exception:  # noqa: BLE001
+            return None
 
 
 def _win_mem() -> tuple[int, int]:
@@ -271,7 +442,10 @@ def _win_mem() -> tuple[int, int]:
 
 
 def _win_cpu_percent() -> float:
-    """两次 GetSystemTimes 差值计算 CPU 占用百分比；首次调用返回 0。"""
+    """CPU 占用百分比：优先读取与任务管理器同源的 % Processor Utility，失败回退 GetSystemTimes。"""
+    pdh_val = _pdh_cpu_percent()
+    if pdh_val is not None:
+        return pdh_val
     import ctypes
     from ctypes import wintypes
 
@@ -314,7 +488,7 @@ def sample_resources() -> dict:
             if total:
                 res["mem_used_mb"] = round(used / 1048576)
                 res["mem_total_mb"] = round(total / 1048576)
-            res["cpu_percent"] = round(_win_cpu_percent())
+            res["cpu_percent"] = round(_win_cpu_percent(), 1)
     except Exception:  # noqa: BLE001
         pass
     try:

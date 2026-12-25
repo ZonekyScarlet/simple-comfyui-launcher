@@ -18,8 +18,9 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"}
 _BATCH = 200
 _MAX_META = 4000
+_META_VERSION = 2  # 升级元数据解析规则时递增，触发一次全量重新解析
 
-_COLUMNS = ("path", "name", "mtime", "size", "kind", "prompt", "negative_prompt", "model", "loras", "meta")
+_COLUMNS = ("path", "name", "mtime", "size", "kind", "prompt", "negative_prompt", "model", "loras", "meta", "source")
 _FIELD_MAP = {
     "all": ["prompt", "negative_prompt", "model", "loras", "name"],
     "prompt": ["prompt"],
@@ -55,6 +56,72 @@ def output_dir(cfg: dict) -> Path:
     return root / "ComfyUI" / "output"
 
 
+def input_dir(cfg: dict) -> Path:
+    """ComfyUI 输入目录：<comfyui_root>/ComfyUI/input。"""
+    root = Path(str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or ""))
+    return root / "ComfyUI" / "input"
+
+
+def custom_dirs(cfg: dict) -> list[str]:
+    g = (cfg.get("defaults", {}) or {}).get("gallery", {}) or {}
+    raw = g.get("custom_dirs", [])
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for p in raw:
+        text = str(p or "").strip()
+        if text:
+            norm = os.path.normpath(text)
+            if norm not in out:
+                out.append(norm)
+    return out
+
+
+def add_custom_dir(cfg: dict, path: str) -> bool:
+    p = os.path.normpath(str(path or "").strip())
+    if not p or not Path(p).is_dir():
+        return False
+    cur = custom_dirs(cfg)
+    if any(os.path.normcase(x) == os.path.normcase(p) for x in cur):
+        return False
+    cur.append(p)
+    d = cfg.setdefault("defaults", {})
+    d.setdefault("gallery", {})["custom_dirs"] = cur
+    return True
+
+
+def remove_custom_dir(cfg: dict, path: str) -> bool:
+    p = os.path.normcase(os.path.normpath(str(path or "")))
+    cur = custom_dirs(cfg)
+    kept = [x for x in cur if os.path.normcase(x) != p]
+    if len(kept) == len(cur):
+        return False
+    d = cfg.setdefault("defaults", {})
+    d.setdefault("gallery", {})["custom_dirs"] = kept
+    return True
+
+
+def remove_source(cfg: dict, source: str) -> None:
+    """移除某个来源目录的索引（只删数据库记录，不删除磁盘文件）。"""
+    src = os.path.normpath(str(source or ""))
+    if not src:
+        return
+    conn = _connect(cfg)
+    if conn is None:
+        return
+    try:
+        rows = [r[0] for r in conn.execute("SELECT path FROM items WHERE LOWER(source) = LOWER(?)", (src,))]
+        for p in rows:
+            for table in ("items", "user_meta", "file_tags"):
+                conn.execute(f"DELETE FROM {table} WHERE path = ?", (p,))
+        conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        conn.close()
+
+
 def _ensure(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS items ("
@@ -65,7 +132,30 @@ def _ensure(conn: sqlite3.Connection) -> None:
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_mtime ON items(mtime DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind)")
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(items)")}
+    if "source" not in cols:
+        conn.execute("ALTER TABLE items ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_items_source ON items(source)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS user_meta ("
+        "path TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '')"
+    )
+    conn.execute("CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS file_tags ("
+        "path TEXT NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (path, tag_id))"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id)")
     conn.commit()
+
+
+def init_db(cfg: dict) -> bool:
+    """确保用户元数据表存在（只读查询走 mode=ro，不会自动建表）。"""
+    conn = _connect(cfg)
+    if conn is None:
+        return False
+    conn.close()
+    return True
 
 
 def _connect(cfg: dict, readonly: bool = False) -> sqlite3.Connection | None:
@@ -212,19 +302,34 @@ def _parse_metadata(path: Path, ext: str) -> dict:
     try:
         texts = _png_texts(path)
         info = dict(empty)
+        parsed_prompt = None
         raw = texts.get("prompt", "")
         if raw:
-            info = _api_meta(json.loads(raw))
-            if any(info[k] for k in ("prompt", "negative_prompt", "model", "loras")):
-                return info
-        if not info_has_text(info) and texts.get("workflow"):
-            wf = _api_meta(json.loads(texts["workflow"]))
-            if any(wf[k] for k in ("prompt", "negative_prompt", "model", "loras")):
-                return wf
+            try:
+                parsed_prompt = json.loads(raw)
+                info = _api_meta(parsed_prompt)
+            except Exception:  # noqa: BLE001
+                info = dict(empty)
+        wf_raw = str(texts.get("workflow", "") or "")
+        if not info_has_text(info) and wf_raw:
+            try:
+                info = _api_meta(json.loads(wf_raw))
+            except Exception:  # noqa: BLE001
+                pass
         params = texts.get("parameters", "")
-        if params:
+        if not info_has_text(info) and params:
             head, _, neg = params.partition("Negative prompt:")
-            return {**empty, "prompt": head.strip()[:_MAX_META], "negative_prompt": neg.split("\nSteps:")[0].strip()[:_MAX_META]}
+            info = {**empty, "prompt": head.strip()[:_MAX_META], "negative_prompt": neg.split("\nSteps:")[0].strip()[:_MAX_META]}
+        # 图片信息中存在 workflow 块，或 prompt 本身是含 nodes 节点的界面工作流，即归入「含工作流」
+        try:
+            meta = json.loads(info.get("meta") or "{}")
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:  # noqa: BLE001
+            meta = {}
+        nodes_wf = isinstance(parsed_prompt, dict) and isinstance(parsed_prompt.get("nodes"), list)
+        meta["workflow"] = bool(wf_raw.strip() or nodes_wf or meta.get("workflow"))
+        info["meta"] = json.dumps(meta, ensure_ascii=False)[:_MAX_META]
         return info
     except Exception:  # noqa: BLE001
         return empty
@@ -237,7 +342,7 @@ def info_has_text(info: dict) -> bool:
 # ---------------- 扫描 ----------------
 
 def scan(cfg: dict, force: bool = False, progress=None) -> dict:
-    """增量扫描输出目录（后台线程调用），返回新增/更新/删除数量。"""
+    """增量扫描输出/输入/自定义目录（后台线程调用），返回新增/更新/删除数量。"""
     res = {"ok": False, "added": 0, "updated": 0, "removed": 0, "total": 0, "dir": "", "error": ""}
 
     def emit(text) -> None:
@@ -249,64 +354,84 @@ def scan(cfg: dict, force: bool = False, progress=None) -> dict:
 
     out = output_dir(cfg)
     res["dir"] = str(out)
-    if not out.exists():
-        res["error"] = "输出目录不存在"
+    roots: list[tuple[str, Path]] = []
+    for root_path in (out, input_dir(cfg), *(Path(d) for d in custom_dirs(cfg))):
+        if root_path.is_dir():
+            src = os.path.normpath(str(root_path))
+            if not any(os.path.normcase(src) == os.path.normcase(x[0]) for x in roots):
+                roots.append((src, root_path))
+    if not roots:
+        res["error"] = "输出/输入目录不存在"
         return res
     conn = _connect(cfg)
     if conn is None:
         res["error"] = "图库数据库无法打开"
         return res
     try:
-        existing = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT path, mtime, size FROM items")}
-        found: dict[str, tuple[float, int, str]] = {}
-        emit("正在遍历输出目录…")
-        for dirpath, dirnames, filenames in os.walk(out):
-            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-            for fn in filenames:
-                ext = Path(fn).suffix.lower()
-                if ext in IMAGE_EXT:
-                    kind = "image"
-                elif ext in VIDEO_EXT:
-                    kind = "video"
-                else:
-                    continue
-                p = Path(dirpath) / fn
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                found[str(p)] = (st.st_mtime, st.st_size, kind)
+        try:
+            ver = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+        except Exception:  # noqa: BLE001
+            ver = 0
+        outdated = ver < _META_VERSION
+        existing = {r[0]: (r[1], r[2], r[3] or "") for r in conn.execute("SELECT path, mtime, size, source FROM items")}
+        found: dict[str, tuple[str, float, int, str]] = {}
+        for src, root_path in roots:
+            emit(f"正在遍历 {root_path}…")
+            for dirpath, dirnames, filenames in os.walk(root_path):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for fn in filenames:
+                    ext = Path(fn).suffix.lower()
+                    if ext in IMAGE_EXT:
+                        kind = "image"
+                    elif ext in VIDEO_EXT:
+                        kind = "video"
+                    else:
+                        continue
+                    p = Path(dirpath) / fn
+                    path = str(p)
+                    if path in found:
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    found[path] = (src, st.st_mtime, st.st_size, kind)
         todo: list[tuple] = []
-        for path, (mtime, size, kind) in found.items():
+        for path, (source, mtime, size, kind) in found.items():
             old = existing.get(path)
-            if not force and old and abs(old[0] - mtime) < 0.001 and old[1] == size:
+            if (not force and not outdated and old and abs(old[0] - mtime) < 0.001
+                    and old[1] == size and os.path.normcase(old[2]) == os.path.normcase(source)):
                 continue
             meta = _parse_metadata(Path(path), Path(path).suffix.lower()) if kind == "image" else {
                 "prompt": "", "negative_prompt": "", "model": "", "loras": "", "meta": "",
             }
             todo.append((path, Path(path).name, mtime, size, kind,
-                         meta["prompt"], meta["negative_prompt"], meta["model"], meta["loras"], meta["meta"]))
+                         meta["prompt"], meta["negative_prompt"], meta["model"], meta["loras"], meta["meta"], source))
             if old:
                 res["updated"] += 1
             else:
                 res["added"] += 1
         sql = (
-            "INSERT INTO items (path,name,mtime,size,kind,prompt,negative_prompt,model,loras,meta) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
+            "INSERT INTO items (path,name,mtime,size,kind,prompt,negative_prompt,model,loras,meta,source) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET "
             "name=excluded.name, mtime=excluded.mtime, size=excluded.size, kind=excluded.kind,"
             "prompt=excluded.prompt, negative_prompt=excluded.negative_prompt,"
-            "model=excluded.model, loras=excluded.loras, meta=excluded.meta"
+            "model=excluded.model, loras=excluded.loras, meta=excluded.meta, source=excluded.source"
         )
         for i in range(0, len(todo), _BATCH):
             conn.executemany(sql, todo[i:i + _BATCH])
             conn.commit()
             emit(f"正在写入索引 {min(i + _BATCH, len(todo))}/{len(todo)}…")
-        gone = [p for p in existing if p not in found]
+        # 移到扫描目录之外但文件仍在的条目保留在图库中，只清理真正已删除的索引
+        gone = [p for p in existing if p not in found and not Path(p).exists()]
         for i in range(0, len(gone), _BATCH):
             conn.executemany("DELETE FROM items WHERE path = ?", [(p,) for p in gone[i:i + _BATCH]])
             conn.commit()
         res["removed"] = len(gone)
         res["total"] = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+        if outdated:
+            conn.execute(f"PRAGMA user_version = {_META_VERSION}")
+            conn.commit()
         res["ok"] = True
         emit(f"扫描完成：新增 {res['added']}，更新 {res['updated']}，清理 {res['removed']}，共 {res['total']} 项")
     except Exception as e:  # noqa: BLE001
@@ -318,43 +443,213 @@ def scan(cfg: dict, force: bool = False, progress=None) -> dict:
 
 # ---------------- 搜索 ----------------
 
-def _where(keyword: str, field: str) -> tuple[str, list[str]]:
-    cols = _FIELD_MAP.get(field, _FIELD_MAP["all"])
-    terms = [t.lower() for t in re.split(r"\s+", str(keyword or "").strip()) if t]
-    if not terms:
-        return "", []
+_FROM = " FROM items i LEFT JOIN user_meta m ON m.path = i.path"
+_SELECT = ", ".join(f"i.{c}" for c in _COLUMNS) + ", COALESCE(m.favorite, 0), COALESCE(m.note, '')"
+_KEYS = _COLUMNS + ("favorite", "note")
+
+
+def _where(keyword: str, field: str, view: str = "all", kind: str = "all", tag: str = "",
+           source: str = "") -> tuple[str, list]:
     parts: list[str] = []
-    params: list[str] = []
-    for term in terms:
-        parts.append("(" + " OR ".join(f"LOWER({c}) LIKE ?" for c in cols) + ")")
+    params: list = []
+    cols = _FIELD_MAP.get(field, _FIELD_MAP["all"])
+    for term in [t.lower() for t in re.split(r"\s+", str(keyword or "").strip()) if t]:
+        parts.append("(" + " OR ".join(f"LOWER(i.{c}) LIKE ?" for c in cols) + ")")
         params.extend([f"%{term}%"] * len(cols))
-    return " WHERE " + " AND ".join(parts), params
+    if view == "favorite":
+        parts.append("COALESCE(m.favorite, 0) = 1")
+    elif view == "workflow":
+        parts.append('(i.meta LIKE \'%"workflow": true%\' OR i.meta LIKE \'%"workflow":true%\')')
+    if kind in ("image", "video"):
+        parts.append("i.kind = ?")
+        params.append(kind)
+    if tag:
+        parts.append("EXISTS (SELECT 1 FROM file_tags ft JOIN tags t ON t.id = ft.tag_id"
+                     " WHERE ft.path = i.path AND t.name = ?)")
+        params.append(tag)
+    if source:
+        parts.append("LOWER(i.source) = LOWER(?)")
+        params.append(os.path.normpath(str(source)))
+    return (" WHERE " + " AND ".join(parts) if parts else ""), params
 
 
-def search(cfg: dict, keyword: str = "", field: str = "all", limit: int = 200, offset: int = 0) -> list[dict]:
-    """多维即时搜索（LIKE，大小写不敏感，多关键词 AND），分批返回。"""
+def _row_dict(row: tuple) -> dict:
+    d = dict(zip(_KEYS, row, strict=False))
+    d["favorite"] = bool(d["favorite"])
+    return d
+
+
+def search(cfg: dict, keyword: str = "", field: str = "all", limit: int = 200, offset: int = 0,
+           view: str = "all", kind: str = "all", tag: str = "", source: str = "") -> list[dict]:
+    """多维即时搜索 + 视图/来源目录/类型/标签筛选（LIKE 不区分大小写，多关键词 AND）。"""
     conn = _connect(cfg, readonly=True)
     if conn is None:
         return []
     try:
-        where, params = _where(keyword, field)
-        sql = f"SELECT {','.join(_COLUMNS)} FROM items{where} ORDER BY mtime DESC LIMIT ? OFFSET ?"
-        return [dict(zip(_COLUMNS, row, strict=False)) for row in conn.execute(sql, [*params, int(limit), int(offset)])]
+        where, params = _where(keyword, field, view, kind, tag, source)
+        sql = f"SELECT {_SELECT}{_FROM}{where} ORDER BY i.mtime DESC LIMIT ? OFFSET ?"
+        return [_row_dict(r) for r in conn.execute(sql, [*params, int(limit), int(offset)])]
     except Exception:  # noqa: BLE001
         return []
     finally:
         conn.close()
 
 
-def count(cfg: dict, keyword: str = "", field: str = "all") -> int:
+def count(cfg: dict, keyword: str = "", field: str = "all",
+          view: str = "all", kind: str = "all", tag: str = "", source: str = "") -> int:
     conn = _connect(cfg, readonly=True)
     if conn is None:
         return 0
     try:
-        where, params = _where(keyword, field)
-        return int(conn.execute(f"SELECT COUNT(*) FROM items{where}", params).fetchone()[0])
+        where, params = _where(keyword, field, view, kind, tag, source)
+        return int(conn.execute(f"SELECT COUNT(*){_FROM}{where}", params).fetchone()[0])
     except Exception:  # noqa: BLE001
         return 0
+    finally:
+        conn.close()
+
+
+def get_item(cfg: dict, path: str) -> dict | None:
+    conn = _connect(cfg, readonly=True)
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(f"SELECT {_SELECT}{_FROM} WHERE i.path = ?", (path,)).fetchone()
+        return _row_dict(row) if row else None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        conn.close()
+
+
+def facets(cfg: dict) -> dict:
+    """左侧栏计数与标签列表：{all, favorite, workflow, sources, tags}。"""
+    res = {"all": count(cfg), "favorite": count(cfg, view="favorite"),
+           "workflow": count(cfg, view="workflow"), "tags": [], "sources": {}}
+    conn = _connect(cfg, readonly=True)
+    if conn is None:
+        return res
+    try:
+        res["tags"] = [(str(r[0]), int(r[1])) for r in conn.execute(
+            "SELECT t.name, COUNT(ft.path) FROM tags t"
+            " JOIN file_tags ft ON ft.tag_id = t.id"
+            " JOIN items i ON i.path = ft.path"
+            " GROUP BY t.id ORDER BY t.name"
+        )]
+        res["sources"] = {
+            os.path.normcase(os.path.normpath(str(r[0]))): int(r[1])
+            for r in conn.execute("SELECT source, COUNT(*) FROM items WHERE source != '' GROUP BY source")
+        }
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        conn.close()
+    return res
+
+
+def _write_meta(cfg: dict, path: str, favorite: bool | None = None, note: str | None = None) -> bool:
+    conn = _connect(cfg)
+    if conn is None:
+        return False
+    try:
+        cur = conn.execute("SELECT favorite, note FROM user_meta WHERE path = ?", (path,)).fetchone()
+        fav = int(bool(favorite)) if favorite is not None else (int(cur[0]) if cur else 0)
+        nt = str(note) if note is not None else (str(cur[1]) if cur else "")
+        conn.execute(
+            "INSERT INTO user_meta (path, favorite, note) VALUES (?,?,?)"
+            " ON CONFLICT(path) DO UPDATE SET favorite=excluded.favorite, note=excluded.note",
+            (path, fav, nt),
+        )
+        conn.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+
+
+def set_favorite(cfg: dict, path: str, favorite: bool) -> bool:
+    return _write_meta(cfg, path, favorite=bool(favorite))
+
+
+def set_note(cfg: dict, path: str, note: str) -> bool:
+    return _write_meta(cfg, path, note=str(note))
+
+
+def tags_for(cfg: dict, path: str) -> list[str]:
+    conn = _connect(cfg, readonly=True)
+    if conn is None:
+        return []
+    try:
+        return [str(r[0]) for r in conn.execute(
+            "SELECT t.name FROM tags t JOIN file_tags ft ON ft.tag_id = t.id"
+            " WHERE ft.path = ? ORDER BY t.name", (path,)
+        )]
+    except Exception:  # noqa: BLE001
+        return []
+    finally:
+        conn.close()
+
+
+def set_tags(cfg: dict, path: str, names: list[str]) -> bool:
+    clean = list(dict.fromkeys(str(n).strip() for n in names if str(n).strip()))
+    conn = _connect(cfg)
+    if conn is None:
+        return False
+    try:
+        conn.execute("DELETE FROM file_tags WHERE path = ?", (path,))
+        for name in clean:
+            conn.execute("INSERT INTO tags(name) VALUES (?) ON CONFLICT(name) DO NOTHING", (name,))
+            tid = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()[0]
+            conn.execute("INSERT OR IGNORE INTO file_tags(path, tag_id) VALUES (?,?)", (path, tid))
+        conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
+        conn.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+
+
+def update_path(cfg: dict, old: str, new: str) -> bool:
+    """移动/重命名后同步索引、收藏备注与标签关联。"""
+    conn = _connect(cfg)
+    if conn is None:
+        return False
+    try:
+        try:
+            st = Path(new).stat()
+            mtime, size = st.st_mtime, st.st_size
+        except OSError:
+            mtime, size = 0, 0
+        for table in ("items", "user_meta", "file_tags"):
+            conn.execute(f"DELETE FROM {table} WHERE path = ?", (new,))
+        conn.execute("UPDATE items SET path=?, name=?, mtime=?, size=? WHERE path=?",
+                     (new, Path(new).name, mtime, size, old))
+        conn.execute("UPDATE user_meta SET path=? WHERE path=?", (new, old))
+        conn.execute("UPDATE file_tags SET path=? WHERE path=?", (new, old))
+        conn.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+    finally:
+        conn.close()
+
+
+def remove_paths(cfg: dict, paths: list[str]) -> None:
+    if not paths:
+        return
+    conn = _connect(cfg)
+    if conn is None:
+        return
+    try:
+        for p in paths:
+            for table in ("items", "user_meta", "file_tags"):
+                conn.execute(f"DELETE FROM {table} WHERE path = ?", (p,))
+        conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
+        conn.commit()
+    except Exception:  # noqa: BLE001
+        pass
     finally:
         conn.close()
 

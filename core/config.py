@@ -37,12 +37,25 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _normalize_root(cfg: dict) -> dict:
+    """仅在内存中纠正错层级的整合包路径，不改写磁盘配置。"""
+    d = cfg.get("defaults")
+    if isinstance(d, dict):
+        cur = str(d.get("comfyui_root") or "")
+        if cur:
+            from core.runtime import resolve_bundle_root
+            fixed = resolve_bundle_root(cur, str(d.get("python_exe") or ""))
+            if fixed and os.path.normpath(fixed).lower() != os.path.normpath(cur).lower():
+                d["comfyui_root"] = fixed
+    return cfg
+
+
 def load_config() -> dict:
     # 仅供开发/测试：用环境变量指向另一份配置文件
     override = os.environ.get("COMFY_LAUNCHER_CONFIG", "").strip()
     if override and Path(override).exists():
         with open(override, encoding="utf-8") as f:
-            return json.load(f)
+            return _normalize_root(json.load(f))
     path = resource_path("config.json")
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -54,7 +67,7 @@ def load_config() -> dict:
                 cfg = _deep_merge(cfg, json.load(f))
         except Exception:
             pass
-    return cfg
+    return _normalize_root(cfg)
 
 
 def save_config(cfg: dict) -> Path:

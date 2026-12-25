@@ -329,6 +329,16 @@ QComboBox QAbstractItemView {
     border: 1px solid __CARD_BORDER__;
     outline: 0;
 }
+QMenu {
+    background: __POPUP_BG__;
+    color: __TEXT__;
+    border: 1px solid __CARD_BORDER__;
+    padding: 4px;
+}
+QMenu::item { padding: 6px 24px 6px 12px; border-radius: 4px; }
+QMenu::item:selected { background: __POPUP_SEL_BG__; color: __TEXT__; }
+QMenu::item:disabled { color: __BTN_DISABLED_TEXT__; }
+QMenu::separator { height: 1px; background: __CARD_BORDER__; margin: 4px 8px; }
 QToolTip { background: __TOOLTIP_BG__; color: __TOOLTIP_TEXT__; border: 1px solid __TOOLTIP_BORDER__; }
 QDialog, QMessageBox { background: __DIALOG_BG__; }
 QMessageBox QLabel { color: __TEXT__; }

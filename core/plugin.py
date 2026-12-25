@@ -5,7 +5,34 @@ import importlib
 import sys
 import traceback
 
+from PySide6.QtCore import QEvent, QObject, QTimer
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+
+
+def on_first_show(panel: QWidget, fn) -> None:
+    """页面第一次真正显示时执行一次；用于把隐藏页的后台任务延后到切页时。"""
+    fired = {"v": False}
+
+    def run() -> None:
+        if fired["v"]:
+            return
+        fired["v"] = True
+        fn()
+
+    if panel.isVisible():
+        QTimer.singleShot(0, run)
+        return
+
+    class _FirstShowFilter(QObject):
+        def eventFilter(self, obj, event):  # noqa: N802
+            if event.type() == QEvent.Show:
+                obj.removeEventFilter(self)
+                QTimer.singleShot(0, run)
+            return False
+
+    flt = _FirstShowFilter(panel)
+    panel._first_show_filter = flt
+    panel.installEventFilter(flt)
 
 
 def make_panel() -> QWidget:
@@ -29,11 +56,14 @@ def _error_panel(title: str, err: str) -> QWidget:
     return panel
 
 
+_DISABLED_MODULES = {"mod_library"}  # 暂时停用的页面模块，恢复时移出集合并把 config 开关改回 true
+
+
 def load_modules(app) -> list[dict]:
     cfg_modules = app.config.get("modules", {})
     loaded: list[dict] = []
     for name, enabled in cfg_modules.items():
-        if not enabled:
+        if not enabled or name in _DISABLED_MODULES:
             continue
         title = name
         order = 99
@@ -56,5 +86,5 @@ def load_modules(app) -> list[dict]:
                 "name": name, "title": title, "order": order,
                 "panel": _error_panel(title, err), "error": True,
             })
-    loaded.sort(key=lambda x: x["order"])
+    loaded.sort(key=lambda x: (x["name"] == "mod_advanced", x["order"]))
     return loaded

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import threading
 from collections import deque
@@ -28,7 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, hardware, runtime
+from core import branding, hardware, plugin, runtime
 from core import config as config_mod
 from core.bg import Bg
 from core.ui import card as _card
@@ -39,6 +40,13 @@ from version import __version__, display_version
 
 TITLE = "高级设置"
 ORDER = 6
+
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def strip_ansi(text: str) -> str:
+    """去掉终端颜色/控制转义序列，避免 Qt 纯文本框显示成方框乱码。"""
+    return _ANSI_RE.sub("", text).replace("\r", "").replace("\x1b", "").replace("\x07", "")
 
 DEFAULT_COMFY_ROOT = r"D:\ComfyUI-XS-3.0"
 
@@ -278,7 +286,7 @@ def register(app, panel) -> None:
     grid.addWidget(_muted("自动即可；觉得占资源或拖慢生成时可以关闭，快速模式使用 TAESD 小图预览。"), 3, 0, 1, 2)
     grid.addWidget(_row_label("服务端口"), 4, 0)
     grid.addWidget(port_box, 4, 1, Qt.AlignLeft)
-    grid.addWidget(_muted("默认 8188，修改后下次启动生效。"), 5, 0, 1, 2)
+    grid.addWidget(_muted("默认 8188，不会自动改端口；若被占用会弹窗提醒，请手动调整后点「保存设置」。"), 5, 0, 1, 2)
     dv.addLayout(grid)
     bl.addWidget(dev_card)
 
@@ -482,8 +490,14 @@ def register(app, panel) -> None:
         start = cur if os.path.isdir(cur) else ""
         chosen = QFileDialog.getExistingDirectory(panel, "选择 ComfyUI 整合包目录", start)
         if chosen:
-            d["comfyui_root"] = os.path.normpath(chosen)
+            resolved = runtime.resolve_bundle_root(chosen, str(d.get("python_exe", "") or ""))
+            d["comfyui_root"] = os.path.normpath(resolved)
             path_edit.setText(str(d["comfyui_root"]))
+            if os.path.normpath(resolved).lower() != os.path.normpath(chosen).lower():
+                QMessageBox.information(
+                    panel, "已自动定位整合包根目录",
+                    f"所选目录不是整合包根目录，已自动调整为：\n{d['comfyui_root']}",
+                )
 
     def restore_root() -> None:
         d["comfyui_root"] = DEFAULT_COMFY_ROOT
@@ -501,6 +515,9 @@ def register(app, panel) -> None:
 
     def on_port_changed(val: int) -> None:
         d["port"] = int(val)
+        proc = getattr(app, "proc", None)
+        if proc is not None:
+            proc.port = int(val)
 
     def on_vram_changed(_idx: int = 0) -> None:
         d["vram_mode"] = str(vram_combo.currentData() or "auto")
@@ -710,7 +727,7 @@ def register(app, panel) -> None:
             txt = "未检测到"
         env_vals[-1].setText(txt)
 
-    threading.Thread(target=_detect_torch_env, daemon=True).start()
+    plugin.on_first_show(panel, lambda: threading.Thread(target=_detect_torch_env, daemon=True).start())
 
     # ======================= 第 2 期：运行日志 / 导入旧整合包 / 体检与显示项（靠下、默认收起） =======================
     adv_pal = branding.palette_for(branding.theme_key(cfg))
@@ -842,7 +859,7 @@ def register(app, panel) -> None:
         else:
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    lines = [ln.rstrip("\r\n") for ln in deque(f, maxlen=limit)]
+                    lines = [strip_ansi(ln.rstrip("\r\n")) for ln in deque(f, maxlen=limit)]
             except OSError as e:
                 err = f"日志读取失败：{e}"
         return {"path": str(path) if path else "", "dir": str(log_dir), "lines": lines, "error": err}

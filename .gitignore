@@ -27,3 +27,7 @@ config.local.json
 .vscode/
 Thumbs.db
 .DS_Store
+
+# 备份与计划案
+backups/
+*.miora

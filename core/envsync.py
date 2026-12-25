@@ -198,23 +198,32 @@ def check_remote(cfg: dict, timeout: int = 15) -> tuple[dict | None, str, str]:
     errors: list[str] = []
     for u in urls:
         is_http = u.lower().startswith(("http://", "https://"))
-        attempts = (("系统网络", opener_sys), ("直连", opener_direct)) if is_http else (("本地", None),)
-        for label, opener in attempts:
-            try:
-                if is_http:
-                    req = urllib.request.Request(u, headers={"User-Agent": "SimpleComfyUILauncher/1.0"})
-                    with opener.open(req, timeout=timeout) as resp:
-                        raw = resp.read()
-                else:
-                    p = Path(u[8:]) if u.lower().startswith("file://") else Path(u)
-                    raw = p.read_bytes()
-                snap = json.loads(raw.decode("utf-8"))
-                if (not isinstance(snap, dict) or snap.get("schema") != SCHEMA
-                        or not isinstance(snap.get("core"), dict) or not isinstance(snap.get("plugins"), list)):
-                    raise ValueError("快照格式不正确")
-                return snap, u, ""
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"{label} {u}: {e}")
+        # raw 分支链接有数分钟 CDN 缓存；优先走 Contents API 取最新内容，失败再退回原地址
+        targets = [u]
+        m = re.match(r"https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$", u)
+        if m:
+            targets.insert(0, f"https://api.github.com/repos/{m[1]}/{m[2]}/contents/{m[4]}?ref={m[3]}")
+        for target in targets:
+            attempts = (("系统网络", opener_sys), ("直连", opener_direct)) if is_http else (("本地", None),)
+            for label, opener in attempts:
+                try:
+                    if is_http:
+                        headers = {"User-Agent": "SimpleComfyUILauncher/1.0"}
+                        if "api.github.com" in target:
+                            headers["Accept"] = "application/vnd.github.raw"
+                        req = urllib.request.Request(target, headers=headers)
+                        with opener.open(req, timeout=timeout) as resp:
+                            raw = resp.read()
+                    else:
+                        p = Path(target[8:]) if target.lower().startswith("file://") else Path(target)
+                        raw = p.read_bytes()
+                    snap = json.loads(raw.decode("utf-8"))
+                    if (not isinstance(snap, dict) or snap.get("schema") != SCHEMA
+                            or not isinstance(snap.get("core"), dict) or not isinstance(snap.get("plugins"), list)):
+                        raise ValueError("快照格式不正确")
+                    return snap, u, ""
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{label} {target}: {e}")
     return None, "", "；".join(errors)
 
 

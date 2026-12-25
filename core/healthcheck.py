@@ -15,7 +15,7 @@ MIN_FREE_GB = 2.0
 _FIX_LABELS = {
     "python": "修正 Python 路径",
     "main": "检查整合包路径",
-    "port": "换空闲端口",
+    "port": "到高级设置手动改端口",
     "deps": "提示跳转重装依赖",
     "disk": "清理磁盘空间",
 }
@@ -41,7 +41,7 @@ def _item(key: str, ok: bool, message: str) -> dict:
     return {"key": key, "ok": bool(ok), "message": message, "fix": "" if ok else _FIX_LABELS.get(key, "请助手协助处理")}
 
 
-def _port_in_use(host: str, port: int) -> bool:
+def port_in_use(host: str, port: int) -> bool:
     """bind 探测 + 本地连接探测：任一失败/成功即视为端口已被占用。"""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -53,13 +53,6 @@ def _port_in_use(host: str, port: int) -> bool:
             return True
     except (OSError, ValueError):
         return False
-
-
-def _find_free_port(host: str, start: int) -> int:
-    for p in range(start + 1, start + 51):
-        if not _port_in_use(host, p):
-            return p
-    return 0
 
 
 def _python_candidates(cfg: dict) -> list[Path]:
@@ -108,7 +101,7 @@ def run_preflight(cfg: dict) -> list[dict]:
     try:
         port = int(d.get("port", 8188) or 8188)
         listen = str(d.get("listen", "127.0.0.1") or "127.0.0.1")
-        in_use = _port_in_use(listen, port)
+        in_use = port_in_use(listen, port)
         items.append(_item(
             "port", not in_use,
             f"端口 {port} 可用" if not in_use else f"端口 {port} 已被占用，可能有另一个 ComfyUI 正在运行",
@@ -166,16 +159,8 @@ def apply_fix(cfg: dict, key: str) -> tuple[bool, str]:
                 continue
         return False, "整合包内没有找到可用的 python.exe，请把 launcher_error.json 交给助手协助处理"
     if k == "port":
-        try:
-            cur = int(d.get("port", 8188) or 8188)
-            listen = str(d.get("listen", "127.0.0.1") or "127.0.0.1")
-            free = _find_free_port(listen, cur)
-            if not free:
-                return False, f"在 {cur + 1}~{cur + 50} 范围内没有空闲端口，请让助手协助处理"
-            d["port"] = free
-            return True, f"端口已改为空闲的 {free}（如已运行 ComfyUI，请重启后生效）"
-        except Exception as e:  # noqa: BLE001
-            return False, f"换端口失败：{e}"
+        cur = int(d.get("port", 8188) or 8188)
+        return False, f"端口 {cur} 占用时不会自动改端口，请到「高级设置 → 服务端口」手动修改为其它端口后再启动"
     if k == "deps":
         return False, "关键依赖需要联网重装：请到左侧「高级设置」页点击「重装依赖」，或把 launcher_error.json 交给助手协助处理"
     if k == "main":

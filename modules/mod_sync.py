@@ -21,11 +21,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import envsync, ui
+from core import envsync, plugin, ui
 from core.bg import Bg as _Bg
 from core.ui import card as _card
 
-TITLE = "环境同步"
+TITLE = "课程环境同步"
 ORDER = 7
 
 
@@ -55,10 +55,10 @@ def register(app, panel) -> None:
     scroll.setWidget(body)
     outer.addWidget(scroll)
 
-    head = QLabel("环境同步")
+    head = QLabel("课程环境同步")
     head.setObjectName("PageTitle")
     lay.addWidget(head)
-    sub = QLabel("以启动器仓库 sync 分支发布的快照为准，一键把当前 ComfyUI 内核与插件对齐到该版本")
+    sub = QLabel("同步最新课程插件与内核，不会覆盖自己安装的插件，课程插件会同步课程版本")
     sub.setObjectName("PageSub")
     sub.setWordWrap(True)
     lay.addWidget(sub)
@@ -349,9 +349,12 @@ def register(app, panel) -> None:
     sync_btn.clicked.connect(_on_sync)
     _refresh_buttons()
 
-    # 首次进入：读取当前环境；auto_check 且配置了快照地址时静默检查远端
-    auto_check = bool(sync_cfg.get("auto_check", True)) and bool(sync_cfg.get("feed_url"))
-    if auto_check:
-        _on_check(silent=True)
-    else:
-        _check_current_only()
+    # 首次进入页面时才读取当前环境；auto_check 且配置了快照地址时静默检查远端
+    def _first_show() -> None:
+        auto_check = bool(sync_cfg.get("auto_check", True)) and bool(sync_cfg.get("feed_url"))
+        if auto_check:
+            _on_check(silent=True)
+        else:
+            _check_current_only()
+
+    plugin.on_first_show(panel, _first_show)

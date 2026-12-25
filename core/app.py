@@ -24,7 +24,7 @@ _NAV_ICONS = {
     "版本切换": "versions",
     "皮肤": "skins",
     "高级设置": "advanced",
-    "环境同步": "sync",
+    "课程环境同步": "sync",
     "模型库": "library",
     "图库": "gallery",
 }

@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, gitops, runtime, snapshots, ui
+from core import branding, gitops, plugin, runtime, snapshots, ui
 from core.bg import Bg as _Bg
 from modules import mod_accel
 
@@ -311,28 +311,12 @@ def _frontend_install(cfg: dict, version: str, holder: dict) -> dict:
 # ---- PyTorch 环境 ----
 
 def _detect_env(cfg: dict) -> dict:
-    """检测当前 torch / CUDA / xformers 版本。"""
+    """检测当前 torch / CUDA / xformers 版本（由 runtime 一次性读取元数据）。"""
     r = runtime.detect_torch(cfg)
-    xver = ""
-    py = runtime.comfy_python(cfg)
-    if py.exists():
-        code = (
-            "import importlib.metadata as m\n"
-            "try:\n"
-            "    print('|X|' + m.version('xformers'))\n"
-            "except Exception:\n"
-            "    print('|X|')\n"
-        )
-        _rc, out = _py_run(py, code, timeout=25)
-        for line in out.splitlines():
-            s = line.strip()
-            if s.startswith("|X|"):
-                xver = s[3:].strip()
-                break
     return {
         "torch_version": str(r.get("version") or ""),
         "cuda": str(r.get("cuda") or ""),
-        "xformers": xver,
+        "xformers": str(r.get("xformers") or ""),
         "error": str(r.get("error") or ""),
     }
 
@@ -1747,4 +1731,4 @@ def register(app, panel) -> None:
     pip_timer.start(150)
 
     _apply_enabled()
-    _load_info()
+    plugin.on_first_show(panel, _load_info)

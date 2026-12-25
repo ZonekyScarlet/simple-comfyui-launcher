@@ -57,7 +57,7 @@
     "mod_skins": true,
     "mod_advanced": true,
     "mod_sync": true,
-    "mod_library": true,
+    "mod_library": false,
     "mod_gallery": true
   }
 }

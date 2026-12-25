@@ -1,16 +1,19 @@
 """启动控制（首页）：小珠光风格布局，保留邢帅教育品牌绿。"""
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, healthcheck, runtime, ui
+from core import branding, config, healthcheck, runtime, ui
 from core.bg import Bg
 
 TITLE = "启动控制"
@@ -39,6 +42,14 @@ _STATUS_COLOR = {
     "stopping": "#e1921b",
     "error": "#eb5144",
 }
+
+
+def warn_port_occupied(parent, port: int) -> None:
+    QMessageBox.warning(
+        parent, "服务端口被占用",
+        f"端口 {port} 已被占用（可能有另一个 ComfyUI 或其它程序正在使用）。\n\n"
+        "启动器不会自动修改端口，请到「高级设置 → 服务端口」手动调整为其它端口并点「保存设置」后再启动。",
+    )
 
 
 class _GradientTitle(QLabel):
@@ -168,6 +179,42 @@ def register(app, panel) -> None:
         b.setMinimumHeight(52)
         b.clicked.connect(lambda checked=False, p=path: _open_path(p))
         grid.addWidget(b, idx // 3, idx % 3)
+
+    path_box = QWidget()
+    path_v = QVBoxLayout(path_box)
+    path_v.setContentsMargins(0, 0, 0, 0)
+    path_v.setSpacing(6)
+    path_v.addStretch(1)
+    path_row = QHBoxLayout()
+    path_row.setSpacing(8)
+    path_lbl = QLabel("整合包路径")
+    path_lbl.setObjectName("Muted")
+    path_edit = QLineEdit(str(d.get("comfyui_root", "") or ""))
+    path_edit.setReadOnly(True)
+    path_btn = QPushButton("选择目录…")
+    path_btn.setCursor(Qt.PointingHandCursor)
+
+    def _choose_root() -> None:
+        cur = str(d.get("comfyui_root", "") or "")
+        chosen = QFileDialog.getExistingDirectory(panel, "选择 ComfyUI 整合包目录", cur if os.path.isdir(cur) else "")
+        if chosen:
+            resolved = runtime.resolve_bundle_root(chosen, str(d.get("python_exe", "") or ""))
+            d["comfyui_root"] = os.path.normpath(resolved)
+            path_edit.setText(str(d["comfyui_root"]))
+            config.save_config(cfg)
+            if os.path.normpath(resolved).lower() != os.path.normpath(chosen).lower():
+                QMessageBox.information(
+                    panel, "已自动定位整合包根目录",
+                    f"所选目录不是整合包根目录，已自动调整为：\n{d['comfyui_root']}",
+                )
+            _refresh_preflight()
+
+    path_btn.clicked.connect(_choose_root)
+    path_row.addWidget(path_lbl)
+    path_row.addWidget(path_edit, 1)
+    path_row.addWidget(path_btn)
+    path_v.addLayout(path_row)
+    grid.addWidget(path_box, 3, 0, 1, 3, Qt.AlignBottom)
     mid.addLayout(grid, 1)
 
     # 右下状态卡
@@ -427,10 +474,23 @@ def register(app, panel) -> None:
     torch_done = {"v": False}
 
     def open_browser():
-        QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}"))
+        p = int(cfg.get("defaults", {}).get("port", 8188) or 8188)
+        QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{p}"))
 
     def on_main_click():
-        app.proc.start()
+        d_cur = cfg.get("defaults", {}) or {}
+        p_cur = int(d_cur.get("port", 8188) or 8188)
+        listen = str(d_cur.get("listen", "127.0.0.1") or "127.0.0.1")
+        app.proc.port = p_cur
+        if healthcheck.port_in_use(listen, p_cur):
+            warn_port_occupied(panel, p_cur)
+            refresh()
+            return
+        ok = app.proc.start()
+        if not ok:
+            failed = healthcheck.failed_items(getattr(app.proc, "last_preflight", []) or [])
+            if any(it.get("key") == "port" for it in failed) or f"端口 {p_cur} 已被占用" in str(getattr(app.proc, "error_hint", "")):
+                warn_port_occupied(panel, p_cur)
         refresh()
 
     def on_stop_click():
@@ -460,9 +520,14 @@ def register(app, panel) -> None:
             pre_state["signature"] = sig
             _render_preflight()
         st = app.proc.state
+        cur_port = int(cfg.get("defaults", {}).get("port", 8188) or 8188)
+        addr.setText(f"http://127.0.0.1:{cur_port}")
         dot.setStyleSheet(f"background-color: {_STATUS_COLOR.get(st, '#5a6774')}; border-radius: 5px;")
         st_label.setText(_STATUS_TEXT.get(st, str(st)))
-        hint.setText(state_hint.get(st, state_hint["stopped"]))
+        if st == "running":
+            hint.setText(f"已就绪，可打开 http://127.0.0.1:{cur_port} 使用")
+        else:
+            hint.setText(state_hint.get(st, state_hint["stopped"]))
         main_btn.setEnabled(st in ("stopped", "error"))
         main_btn.setText({"starting": "正在启动…", "stopping": "正在停止…", "running": "运行中"}.get(st, "一键启动"))
         stop_btn.setEnabled(st in ("running", "starting"))

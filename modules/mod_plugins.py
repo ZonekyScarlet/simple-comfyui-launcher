@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, gitops, snapshots, ui
+from core import branding, gitops, plugin, snapshots, ui
 from core.bg import Bg as _Bg
 
 TITLE = "插件管理"
@@ -1038,4 +1038,4 @@ def register(app, panel) -> None:
     dis_sel_btn.clicked.connect(lambda: _on_toggle_selected(False))
     rem_sel_btn.clicked.connect(_on_uninstall_selected)
     _apply_buttons()
-    _rescan(notice="就绪")
+    plugin.on_first_show(panel, lambda: _rescan(notice="就绪"))

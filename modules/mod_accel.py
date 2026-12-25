@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import accel, branding, config, ui
+from core import accel, branding, config, plugin, ui
 from core.bg import Bg
 
 TITLE = "加速组件"
@@ -42,7 +42,7 @@ class _AccelPage:
         self._poll = QTimer(panel)
         self._poll.timeout.connect(self._drain_log)
         self._poll.start(150)
-        QTimer.singleShot(200, self.refresh)
+        plugin.on_first_show(panel, self.refresh)
 
     # ---------------- 界面 ----------------
     def _stat_card(self, parent: QHBoxLayout, label: str, color: str) -> QLabel:
