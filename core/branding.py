@@ -622,13 +622,6 @@ def nav_icon(name: str, color: str) -> QIcon:
         p.drawLine(5, 10, 15, 10)
         p.drawLine(15, 8, 15, 10)
         p.drawLine(10, 10, 10, 12)
-    elif name == "accel":
-        p.drawLine(12, 2, 5, 11)
-        p.drawLine(5, 11, 9, 11)
-        p.drawLine(9, 11, 7, 18)
-        p.drawLine(7, 18, 15, 9)
-        p.drawLine(15, 9, 11, 9)
-        p.drawLine(11, 9, 12, 2)
     elif name == "gallery":
         p.drawRect(3, 4, 14, 12)
         p.drawLine(3, 13, 8, 9)

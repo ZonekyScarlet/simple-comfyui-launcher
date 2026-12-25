@@ -58,8 +58,6 @@
     "mod_advanced": true,
     "mod_sync": true,
     "mod_library": true,
-    "mod_workflow": true,
-    "mod_accel": true,
     "mod_gallery": true
   }
 }

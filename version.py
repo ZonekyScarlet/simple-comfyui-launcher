@@ -2,7 +2,7 @@
 
 __version__ = "0.5.0"          # 更新比较用：只写数字版本，不要带后缀
 __stage__ = "Beta"             # 开发阶段：Beta=测试版；空字符串 ""=正式版
-__beta__ = "0.1"               # Beta 代号，与 git 标签 beta-0.1 对应；正式版留空 ""
+__beta__ = "0.2"               # Beta 代号，与 git 标签 beta-0.2 对应；正式版留空 ""
 
 APP_NAME = "ComfyUI启动器"
 

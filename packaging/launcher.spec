@@ -15,7 +15,7 @@ hidden_imports = [
     "core.diag",
     "core.updater",
     "core.gitops",
-    "modules.mod_library", "modules.mod_workflow", "modules.mod_accel", "modules.mod_gallery",
+    "modules.mod_library", "modules.mod_accel", "modules.mod_gallery",
     "core.snapshots", "core.healthcheck", "core.hardware", "core.wizard",
     "core.downloader", "core.hf_market", "core.workflow", "core.accel", "core.gallery_index",
 ]

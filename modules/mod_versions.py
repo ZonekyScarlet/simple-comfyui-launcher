@@ -1,10 +1,11 @@
-"""版本切换：内核 / 前端 / PyTorch 环境 三标签页。
+"""版本切换：内核 / 前端 / PyTorch 环境 / 加速组件 四标签页。
 
 内核页保留全部原有能力：稳定版/开发版标签、刷新/检查更新/拉取最新、分支切换、
 回到最新、返回切换前、按选中提交切换。
 前端页：列出 comfyui-frontend-package 可用版本并切换、回到内核配套版本。
 PyTorch 环境页：按预设组合展示 Torch/CUDA/配套 xformers，检测当前环境，
 支持安装/修复所选环境、同时安装 xformers、强制重装与强行终止。
+加速组件页：预编译轮子自动匹配、常用加速组件安装与一键启用启动参数。
 所有耗时操作在后台线程执行，不跨线程操作控件；失败只给中文友好提示。
 """
 from __future__ import annotations
@@ -37,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from core import branding, gitops, runtime, snapshots, ui
 from core.bg import Bg as _Bg
+from modules import mod_accel
 
 TITLE = "版本切换"
 ORDER = 4
@@ -376,7 +378,7 @@ def register(app, panel) -> None:
         )
         return b
 
-    # ---------- 顶部：标题 + 三标签 + 刷新列表 / 强行终止 ----------
+    # ---------- 顶部：标题 + 四标签 + 刷新列表（强行终止仅在 pip/回滚运行时出现） ----------
     top_row = QHBoxLayout()
     top_row.setSpacing(8)
     head = QLabel("版本切换")
@@ -386,7 +388,8 @@ def register(app, panel) -> None:
     tab_main_kernel = QPushButton("内核")
     tab_main_frontend = QPushButton("前端")
     tab_main_torch = QPushButton("PyTorch 环境")
-    for b in (tab_main_kernel, tab_main_frontend, tab_main_torch):
+    tab_main_accel = QPushButton("加速组件")
+    for b in (tab_main_kernel, tab_main_frontend, tab_main_torch, tab_main_accel):
         b.setObjectName("TabButton")
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
@@ -403,6 +406,7 @@ def register(app, panel) -> None:
     abort_btn.setCursor(Qt.PointingHandCursor)
     abort_btn.setToolTip("终止正在进行的安装任务")
     abort_btn.setEnabled(False)
+    abort_btn.setVisible(False)
     top_row.addWidget(snap_btn)
     top_row.addWidget(refresh_btn)
     top_row.addWidget(abort_btn)
@@ -696,6 +700,16 @@ def register(app, panel) -> None:
     stack.addWidget(to_page)
 
     # =====================================================================
+    # 页四：加速组件（复用原独立页实现，嵌入版本切换的第四标签）
+    # =====================================================================
+    accel_page = QWidget()
+    accel_lay = QVBoxLayout(accel_page)
+    accel_lay.setContentsMargins(0, 0, 0, 0)
+    accel_lay.setSpacing(14)
+    mod_accel.register(app, accel_page)
+    stack.addWidget(accel_page)
+
+    # =====================================================================
     # 状态
     # =====================================================================
     st: dict = {
@@ -903,11 +917,12 @@ def register(app, panel) -> None:
         prev_page_btn.setEnabled(ok and st["page"] > 1)
         next_page_btn.setEnabled(ok and st["page"] < _total_pages())
 
-        # 顶部控件
+        # 顶部控件（加速组件页自带启停控制，不阻塞本页标签切换）
         any_busy = blocked or bool(fe["busy"]) or bool(to["busy"])
-        for b in (tab_main_kernel, tab_main_frontend, tab_main_torch, refresh_btn, snap_btn):
+        for b in (tab_main_kernel, tab_main_frontend, tab_main_torch, tab_main_accel, refresh_btn, snap_btn):
             b.setEnabled(not any_busy)
         abort_btn.setEnabled(pip_on or snap_on)
+        abort_btn.setVisible(pip_on or snap_on)
 
         # 前端页
         fe_ok = (not blocked) and (not fe["busy"])
@@ -1287,23 +1302,29 @@ def register(app, panel) -> None:
                    lambda: _torch_install(cfg, tv, cv, xv, with_x, force, pip))
 
     # ---------- 标签切换与顶部按钮 ----------
-    _TAB_INDEX = {"kernel": 0, "frontend": 1, "torch": 2}
+    _TAB_INDEX = {"kernel": 0, "frontend": 1, "torch": 2, "accel": 3}
 
-    def _switch_main_tab(which: str) -> None:
-        if st["busy"] or fe["busy"] or to["busy"] or pip["busy"]:
-            tab_main_kernel.setChecked(st["tab"] == "kernel")
-            tab_main_frontend.setChecked(st["tab"] == "frontend")
-            tab_main_torch.setChecked(st["tab"] == "torch")
-            return
-        st["tab"] = which
+    def _sync_main_tabs(which: str) -> None:
         tab_main_kernel.setChecked(which == "kernel")
         tab_main_frontend.setChecked(which == "frontend")
         tab_main_torch.setChecked(which == "torch")
+        tab_main_accel.setChecked(which == "accel")
+
+    def _switch_main_tab(which: str) -> None:
+        if st["busy"] or fe["busy"] or to["busy"] or pip["busy"]:
+            _sync_main_tabs(st["tab"])
+            return
+        st["tab"] = which
+        _sync_main_tabs(which)
         stack.setCurrentIndex(_TAB_INDEX[which])
         if which == "frontend" and not fe["loaded"] and not fe["busy"]:
             _load_frontend()
         elif which == "torch" and not to["loaded"] and not to["busy"]:
             _load_env()
+        elif which == "accel":
+            handler = getattr(accel_page, "_accel_page", None)
+            if handler is not None and not handler.st.get("busy"):
+                handler.refresh()
 
     def _on_refresh_top() -> None:
         if st["busy"] or fe["busy"] or to["busy"] or pip["busy"]:
@@ -1313,6 +1334,10 @@ def register(app, panel) -> None:
             _load_info(notice="已刷新版本信息")
         elif cur == "frontend":
             _load_frontend(fetch_list=True)
+        elif cur == "accel":
+            handler = getattr(accel_page, "_accel_page", None)
+            if handler is not None:
+                handler.refresh()
         else:
             _load_env()
 
@@ -1651,6 +1676,7 @@ def register(app, panel) -> None:
     tab_main_kernel.clicked.connect(lambda: _switch_main_tab("kernel"))
     tab_main_frontend.clicked.connect(lambda: _switch_main_tab("frontend"))
     tab_main_torch.clicked.connect(lambda: _switch_main_tab("torch"))
+    tab_main_accel.clicked.connect(lambda: _switch_main_tab("accel"))
     refresh_btn.clicked.connect(_on_refresh_top)
     snap_btn.clicked.connect(_open_snapshots)
     abort_btn.clicked.connect(_on_abort)

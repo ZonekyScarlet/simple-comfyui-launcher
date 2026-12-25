@@ -84,13 +84,8 @@ class _AccelPage:
         head_row.addLayout(head_v)
         head_row.addStretch(1)
         self.refresh_btn = QPushButton("刷新检测")
-        self.abort_btn = QPushButton("强行终止")
-        self.abort_btn.setObjectName("StopButton")
-        self.abort_btn.setEnabled(False)
         self.refresh_btn.setCursor(Qt.PointingHandCursor)
-        self.abort_btn.setCursor(Qt.PointingHandCursor)
         head_row.addWidget(self.refresh_btn)
-        head_row.addWidget(self.abort_btn)
         lay.addLayout(head_row)
 
         stats = QHBoxLayout()
@@ -104,11 +99,23 @@ class _AccelPage:
         act.setSpacing(8)
         self.install_btn = QPushButton("安装/修复所选")
         self.force_btn = QPushButton("强制重装")
+        self.abort_btn = QPushButton("强行终止")
+        self.abort_btn.setObjectName("StopButton")
+        self.abort_btn.setEnabled(False)
         self.install_btn.setToolTip("先用主 PyPI 镜像，失败自动切备用镜像与默认源")
         self.force_btn.setToolTip("重新安装所选组件，覆盖已安装版本")
+        self.abort_btn.setToolTip("终止正在进行的安装任务")
+        self.abort_btn.setStyleSheet(
+            f"QPushButton {{ background: {pal['stop_bg']}; color: {pal['stop_text']};"
+            f" border: 1px solid {pal['stop_border']}; border-radius: 6px;"
+            " padding: 6px 14px; font-size: 12px; font-weight: 600; }"
+            f"QPushButton:hover {{ background: {pal['stop_hover_bg']}; }}"
+            f"QPushButton:disabled {{ background: {pal['btn_bg']};"
+            f" color: {pal['btn_disabled_text']}; border-color: {pal['btn_disabled_border']}; }}"
+        )
         self.xformers_chk = QCheckBox("同时安装 xformers")
         self.xformers_chk.setToolTip("安装时把与 Torch/CUDA 配套的 xformers 一起装上")
-        for b in (self.install_btn, self.force_btn):
+        for b in (self.install_btn, self.force_btn, self.abort_btn):
             b.setCursor(Qt.PointingHandCursor)
             act.addWidget(b)
         act.addWidget(self.xformers_chk)

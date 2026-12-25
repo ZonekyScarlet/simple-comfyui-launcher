@@ -26,8 +26,6 @@ _NAV_ICONS = {
     "高级设置": "advanced",
     "环境同步": "sync",
     "模型库": "library",
-    "工作流": "workflow",
-    "加速组件": "accel",
     "图库": "gallery",
 }
 

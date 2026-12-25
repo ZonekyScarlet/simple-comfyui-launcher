@@ -146,7 +146,7 @@ class _LibraryPage:
         title = QLabel(TITLE)
         title.setObjectName("PageTitle")
         tv.addWidget(title)
-        sub = QLabel("统计本机模型、搜索 HF 镜像源并多线程下载")
+        sub = QLabel("搜索 HF 镜像源并多线程下载")
         sub.setObjectName("PageSub")
         tv.addWidget(sub)
         head.addLayout(tv, 1)
@@ -163,26 +163,6 @@ class _LibraryPage:
             self.stat_vals[key] = val
             stats.addWidget(card)
         lay.addLayout(stats)
-
-        # 本地模型库
-        local_card = ui.card()
-        lv = QVBoxLayout(local_card)
-        lv.setContentsMargins(14, 12, 14, 12)
-        lv.setSpacing(8)
-        lr = QHBoxLayout()
-        lr.addWidget(ui.h2("本地模型库"))
-        lr.addStretch(1)
-        scan_btn = QPushButton("重新扫描")
-        scan_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        lr.addWidget(scan_btn)
-        lv.addLayout(lr)
-        self.local_table = _table(["分类", "文件数", "容量", "路径"])
-        self.local_table.setColumnWidth(0, 170)
-        self.local_table.setColumnWidth(1, 90)
-        self.local_table.setColumnWidth(2, 110)
-        self.local_table.setMinimumHeight(150)
-        lv.addWidget(self.local_table)
-        lay.addWidget(local_card)
 
         # HF 镜像搜索
         market = ui.card()
@@ -242,7 +222,6 @@ class _LibraryPage:
         lay.addStretch(1)
 
         search_btn.clicked.connect(self.on_search)
-        scan_btn.clicked.connect(self.on_scan)
         enqueue_btn.clicked.connect(self.on_enqueue)
         self.repo_table.itemSelectionChanged.connect(self.on_repo_selected)
         self.file_table.itemSelectionChanged.connect(self.on_file_selected)
@@ -264,23 +243,13 @@ class _LibraryPage:
     def on_scan(self) -> None:
         if self.busy:
             return
-        self._say("正在扫描本地模型库…")
+        self._say("正在统计本机模型…")
         self.bg.run(lambda: _scan_local(self.models_root), self.after_scan, self.on_error)
 
     def after_scan(self, rows) -> None:
         data = rows if isinstance(rows, list) else []
-        self.local_table.setRowCount(0)
-        total_files, total_size = 0, 0
-        for r in data:
-            i = self.local_table.rowCount()
-            self.local_table.insertRow(i)
-            for c, key in enumerate(("category", "count", "size", "path")):
-                v = r.get(key, "")
-                text = _fmt_size(v) if key == "size" else str(v)
-                cell = QTableWidgetItem(text)
-                self.local_table.setItem(i, c, cell)
-            total_files += int(r.get("count") or 0)
-            total_size += int(r.get("size") or 0)
+        total_files = sum(int(r.get("count") or 0) for r in data)
+        total_size = sum(int(r.get("size") or 0) for r in data)
         self.stat_vals["files"].setText(str(total_files))
         self.stat_vals["size"].setText(_fmt_size(total_size))
         self.stat_vals["cats"].setText(str(len(data)))
@@ -290,7 +259,7 @@ class _LibraryPage:
         self.cat_combo.addItems(self.categories)
         if cur in self.categories:
             self.cat_combo.setCurrentText(cur)
-        self._say(f"扫描完成：{len(data)} 个分类，{total_files} 个文件，共 {_fmt_size(total_size)}")
+        self._say(f"模型统计：{len(data)} 个分类，{total_files} 个文件，共 {_fmt_size(total_size)}")
 
     def on_error(self, err) -> None:
         self._say(f"操作失败：{err}")

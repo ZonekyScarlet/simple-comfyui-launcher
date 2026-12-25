@@ -1,4 +1,4 @@
-"""插件管理：小珠光风格五段式布局（顶栏 / 统计卡 / 筛选 / 批量操作条 / 八列表格）。
+"""插件管理：小珠光风格五段式布局（顶栏 / 统计卡 / 筛选 / 批量操作条 / 九列表格）。
 
 保留全部原有能力：刷新、安装新扩展、检查更新、更新全部、单个与批量更新、
 启用/禁用、卸载（移到回收目录）。耗时操作全部在后台线程执行，结果经 Bg 交回主线程；
@@ -14,8 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -63,6 +64,20 @@ def _read_remote_url(path: Path) -> str | None:
         return None
 
 
+def _git_homepage(url: str) -> str:
+    """把 git 仓库地址转成可在浏览器打开的仓库主页；不支持的地址返回空串。"""
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if u.startswith("git@"):
+        u = "https://" + u[len("git@"):].replace(":", "/", 1)
+    elif u.startswith("ssh://"):
+        u = "https://" + u[len("ssh://"):].split("@", 1)[-1]
+    if not u.startswith(("https://", "http://")):
+        return ""
+    return re.sub(r"\.git$", "", u.rstrip("/"), flags=re.IGNORECASE)
+
+
 def _probe_plugin(path: Path, git_exe: str) -> dict:
     """探测单个插件目录的 git 状态，返回展示用摘要。
 
@@ -74,7 +89,7 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
         if not gitops.is_repo(path):
             return {
                 "is_git": False, "status": "非 git 目录", "tone": "muted",
-                "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
+                "updated": "", "behind": 0, "upstream": "", "remote_updated": "", "remote": "",
                 "detail": f"本地目录：{path}",
             }
         url = _read_remote_url(path)
@@ -129,12 +144,13 @@ def _probe_plugin(path: Path, git_exe: str) -> dict:
             "behind": up.get("behind", 0) if up else 0,
             "upstream": up.get("upstream", "") if up else "",
             "remote_updated": "",
+            "remote": url or "",
             "detail": url if url else f"本地目录：{path}",
         }
     except Exception:  # noqa: BLE001
         return {
             "is_git": False, "status": "非 git 目录", "tone": "muted",
-            "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
+            "updated": "", "behind": 0, "upstream": "", "remote_updated": "", "remote": "",
             "detail": f"本地目录：{path}",
         }
 
@@ -175,7 +191,7 @@ def _collect_plugins(custom_dir: Path, git_exe: str) -> list[dict]:
         except Exception:  # noqa: BLE001
             info = {
                 "is_git": False, "status": "非 git 目录", "tone": "muted",
-                "updated": "", "behind": 0, "upstream": "", "remote_updated": "",
+                "updated": "", "behind": 0, "upstream": "", "remote_updated": "", "remote": "",
                 "detail": f"本地目录：{p}",
             }
         info.update({
@@ -438,15 +454,15 @@ def register(app, panel) -> None:
     ab_active.hide()
     lay.addWidget(action_bar)
 
-    # ---------- 5. 列表容器（七列表格） ----------
+    # ---------- 5. 列表容器（九列表格） ----------
     list_container = QWidget()
     list_container.setObjectName("PluginListContainer")
     lc = QVBoxLayout(list_container)
     lc.setContentsMargins(0, 0, 0, 0)
     lc.setSpacing(0)
-    table = QTableWidget(0, 8)
+    table = QTableWidget(0, 9)
     table.setObjectName("PluginTable")
-    table.setHorizontalHeaderLabels(["", "操作", "插件", "可更新", "版本", "远端日期", "类型", "状态"])
+    table.setHorizontalHeaderLabels(["", "操作", "插件", "可更新", "版本", "远端日期", "类型", "Git 页", "状态"])
     table.verticalHeader().setVisible(False)
     table.verticalHeader().setDefaultSectionSize(40)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -454,12 +470,13 @@ def register(app, panel) -> None:
     table.setAlternatingRowColors(True)
     table.setShowGrid(False)
     table.setSortingEnabled(False)
-    table.setToolTip("勾选插件后可批量更新、启用/禁用或卸载；「版本」为本地当前版本日期")
+    table.setContextMenuPolicy(Qt.CustomContextMenu)
+    table.setToolTip("勾选插件后可批量更新、启用/禁用或卸载；右键插件行或点「↗」可打开其 Git 介绍页")
     hh = table.horizontalHeader()
     hh.setHighlightSections(False)
     hh.setSectionsMovable(False)
     # 全部列允许拖动表头分隔线调整宽度，最后一列自动补满剩余空间
-    for col in range(8):
+    for col in range(9):
         hh.setSectionResizeMode(col, QHeaderView.Interactive)
     hh.setStretchLastSection(True)
     table.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -470,7 +487,8 @@ def register(app, panel) -> None:
     table.setColumnWidth(4, 108)
     table.setColumnWidth(5, 108)
     table.setColumnWidth(6, 58)
-    table.setColumnWidth(7, 68)
+    table.setColumnWidth(7, 56)
+    table.setColumnWidth(8, 68)
     lc.addWidget(table)
     lay.addWidget(list_container, 1)
 
@@ -481,12 +499,22 @@ def register(app, panel) -> None:
     bg = _Bg(panel)
     st: dict = {
         "busy": False, "rows": [], "filter": "all", "selected": set(),
-        "checked_updates": False, "row_btns": [], "prev_commits": {},
+        "checked_updates": False, "row_btns": [], "prev_commits": {}, "visible": [],
     }
 
     # ---------- 小工具 ----------
     def _set_status(text: str) -> None:
         status_lbl.setText(text)
+
+    def _open_git_page(row: dict | None) -> None:
+        if not row:
+            return
+        url = _git_homepage(row.get("remote") or "")
+        if not url:
+            QMessageBox.information(panel, "打开 Git 介绍页", f"插件「{row['name']}」未关联可访问的 Git 仓库地址。")
+            return
+        QDesktopServices.openUrl(QUrl(url))
+        _set_status(f"已在浏览器打开「{row['name']}」的 Git 介绍页")
 
     def _restart_suffix() -> str:
         return ui.restart_suffix(app, port)
@@ -580,6 +608,7 @@ def register(app, panel) -> None:
 
         table.blockSignals(True)
         st["row_btns"] = []
+        st["visible"] = visible
         table.setRowCount(0)
         table.setRowCount(len(visible))
         for row_i, r in enumerate(visible):
@@ -649,8 +678,22 @@ def register(app, panel) -> None:
             table.setItem(row_i, 5, c4)
             c5 = QTableWidgetItem("Git" if r["is_git"] else "本地")
             table.setItem(row_i, 6, c5)
+
+            url = _git_homepage(r.get("remote") or "")
+            home_btn = QPushButton("↗")
+            home_btn.setObjectName("RowUpdateBtn")
+            home_btn.setCursor(Qt.PointingHandCursor)
+            home_btn.setFixedSize(34, 24)
+            home_btn.setEnabled(bool(url))
+            home_btn.setToolTip(
+                f"打开「{r['name']}」的 Git 介绍页\n{url}" if url
+                else f"「{r['name']}」未关联 Git 仓库地址"
+            )
+            home_btn.clicked.connect(lambda checked=False, row=r: _open_git_page(row))
+            table.setCellWidget(row_i, 7, home_btn)
+
             c6 = QTableWidgetItem("已禁用" if r["disabled"] else "启用")
-            table.setItem(row_i, 7, c6)
+            table.setItem(row_i, 8, c6)
         table.blockSignals(False)
         _update_action_bar()
         if keep_scroll > 0:
@@ -659,6 +702,21 @@ def register(app, panel) -> None:
     table.itemChanged.connect(lambda item: (
         _sync_selection(item) if item.column() == 0 else None
     ))
+
+    def _on_context_menu(pos: QPoint) -> None:
+        row_i = table.rowAt(pos.y())
+        visible = st.get("visible") or []
+        if row_i < 0 or row_i >= len(visible):
+            return
+        row = visible[row_i]
+        menu = QMenu(table)
+        act = menu.addAction("打开 Git 介绍页")
+        act.setEnabled(bool(_git_homepage(row.get("remote") or "")))
+        chosen = menu.exec(table.viewport().mapToGlobal(pos))
+        if chosen == act:
+            _open_git_page(row)
+
+    table.customContextMenuRequested.connect(_on_context_menu)
 
     def _sync_selection(item: QTableWidgetItem) -> None:
         target = item.data(Qt.UserRole)
