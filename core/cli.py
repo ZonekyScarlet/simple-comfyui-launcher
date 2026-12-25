@@ -14,7 +14,6 @@ import socket
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 from core import diag, runtime
 from core.config import APP_DIR, load_config, runtime_dir

@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kano 新功能勾选清单</title>
+<style>
+  :root {
+    --bg: #f1f5f3;
+    --panel: #ffffff;
+    --panel-2: #f7faf8;
+    --line: #dde8e3;
+    --txt: #15211c;
+    --muted: #5b6e66;
+    --faint: #8b9d95;
+    --brand: #00b783;
+    --brand-ink: #007a57;
+    --brand-soft: rgba(0, 183, 131, .12);
+    --amber: #a86500;
+    --amber-bg: rgba(233, 162, 35, .16);
+    --gray-bg: rgba(120, 135, 128, .13);
+    --shadow: 0 1px 2px rgba(16, 42, 32, .05), 0 14px 34px -22px rgba(16, 42, 32, .28);
+    --radius: 18px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c1210;
+      --panel: #141c19;
+      --panel-2: #101815;
+      --line: #24312b;
+      --txt: #e7f0eb;
+      --muted: #95a89f;
+      --faint: #6c8077;
+      --brand: #22d39d;
+      --brand-ink: #8ff0d1;
+      --brand-soft: rgba(34, 211, 157, .14);
+      --amber: #f0b45a;
+      --amber-bg: rgba(240, 180, 90, .14);
+      --gray-bg: rgba(255, 255, 255, .07);
+      --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 16px 36px -24px rgba(0, 0, 0, .7);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.55;
+    background: var(--bg);
+    color: var(--txt);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; }
+
+  .hero {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(135deg, #073b2c 0%, #0a5a43 52%, #008a63 100%);
+    color: #f4fbf8;
+    padding: 36px 0 32px;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    right: -120px;
+    top: -140px;
+    width: 420px;
+    height: 420px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(130, 255, 214, .28), rgba(130, 255, 214, 0) 68%);
+    pointer-events: none;
+  }
+  .hero-inner { max-width: 1180px; margin: 0 auto; padding: 0 24px; position: relative; z-index: 1; }
+  .eyebrow {
+    display: inline-block;
+    font-size: 12px;
+    letter-spacing: .08em;
+    padding: 3px 10px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, .12);
+    color: #c9f7e6;
+  }
+  .hero h1 { margin: 12px 0 8px; font-size: 30px; line-height: 1.2; letter-spacing: -.01em; font-weight: 750; }
+  .hero .lead { margin: 0; max-width: 760px; font-size: 13.5px; color: rgba(244, 251, 248, .82); }
+  .stats-row { display: flex; align-items: center; flex-wrap: wrap; gap: 22px; margin-top: 20px; }
+  .stat { display: flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+  .stat .num { font-size: 22px; font-weight: 750; font-variant-numeric: tabular-nums; }
+  .stat .lab { font-size: 12px; color: rgba(244, 251, 248, .72); }
+  .progress { flex: 1; min-width: 140px; height: 8px; border-radius: 99px; background: rgba(255, 255, 255, .16); overflow: hidden; }
+  .progress > div { height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, #6ff0c8, #ffffff); transition: width .25s ease; }
+
+  .shell {
+    max-width: 1180px;
+    margin: 22px auto 96px;
+    padding: 0 24px;
+    display: grid;
+    grid-template-columns: 236px minmax(0, 1fr);
+    gap: 22px;
+    align-items: start;
+  }
+  .side { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
+  .side-card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px;
+    box-shadow: var(--shadow);
+  }
+  #q {
+    width: 100%;
+    padding: 8px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--txt);
+    outline: none;
+  }
+  #q:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; }
+  .filters button {
+    padding: 6px 4px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 12.5px;
+    transition: all .15s ease;
+  }
+  .filters button:hover { color: var(--txt); border-color: var(--faint); }
+  .filters button.on { background: var(--brand); border-color: var(--brand); color: #04251c; font-weight: 650; }
+  .nav-list { margin-top: 12px; display: flex; flex-direction: column; gap: 2px; }
+  .nav-list a {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px;
+    border-radius: 8px;
+    text-decoration: none;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .nav-list a:hover { background: var(--panel-2); color: var(--txt); }
+  .nav-list .nl {
+    width: 20px; height: 20px; flex: none;
+    display: grid; place-items: center;
+    border-radius: 6px;
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+    font-size: 11px;
+    font-weight: 750;
+  }
+  .nav-list .nt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-list .nc { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--faint); }
+  .nav-list .nc.has { color: var(--brand-ink); font-weight: 700; }
+  .side-acts { display: flex; flex-direction: column; gap: 8px; }
+  .side-acts button {
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--txt);
+    cursor: pointer;
+    font-size: 12.5px;
+  }
+  .side-acts button:hover { border-color: var(--brand); color: var(--brand-ink); }
+  .legend { font-size: 11.5px; color: var(--faint); padding: 2px 4px; display: flex; flex-direction: column; gap: 5px; line-height: 1.4; }
+  .legend .row { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+
+  .group {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    margin-bottom: 16px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    scroll-margin-top: 14px;
+  }
+  .g-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 15px 18px;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .g-letter {
+    width: 32px; height: 32px; flex: none;
+    display: grid; place-items: center;
+    border-radius: 10px;
+    background: var(--brand-soft);
+    color: var(--brand-ink);
+    font-weight: 800;
+    font-size: 15px;
+  }
+  .g-title { flex: 1; min-width: 0; }
+  .g-title h2 { margin: 0; font-size: 15.5px; font-weight: 700; }
+  .g-title p { margin: 1px 0 0; font-size: 12px; color: var(--muted); }
+  .g-count { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .items { padding: 6px 8px 9px; }
+  .item {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 11px 10px;
+    border-radius: 12px;
+    cursor: pointer;
+    transition: background .12s ease;
+    position: relative;
+  }
+  .item:hover { background: var(--panel-2); }
+  .item.on { background: var(--brand-soft); }
+  .item input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+  .box {
+    width: 20px; height: 20px; flex: none;
+    margin-top: 2px;
+    border-radius: 6px;
+    border: 1.5px solid var(--faint);
+    display: grid; place-items: center;
+    color: #04251c;
+    transition: all .12s ease;
+  }
+  .box svg { width: 13px; height: 13px; opacity: 0; transform: scale(.6); transition: all .12s ease; }
+  .item input:checked + .box { background: var(--brand); border-color: var(--brand); }
+  .item input:checked + .box svg { opacity: 1; transform: scale(1); }
+  .item input:focus-visible + .box { box-shadow: 0 0 0 3px var(--brand-soft); }
+
+  .body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .line1 { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .code { font-size: 11.5px; font-weight: 750; color: var(--faint); font-family: Consolas, "SFMono-Regular", Menlo, monospace; }
+  .name { font-size: 14.5px; font-weight: 600; }
+  .desc { margin-top: 2px; font-size: 12.8px; color: var(--muted); }
+  .tags { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.65;
+    white-space: nowrap;
+  }
+  .st-have { color: var(--brand-ink); background: var(--brand-soft); }
+  .st-partial { color: var(--amber); background: var(--amber-bg); }
+  .st-none { color: var(--muted); background: var(--gray-bg); }
+  .ft-rec { color: #04251c; background: var(--brand); }
+  .ft-opt { color: var(--muted); background: var(--gray-bg); }
+  .ft-no { color: var(--faint); background: transparent; box-shadow: inset 0 0 0 1px var(--line); }
+
+  .empty {
+    display: none;
+    text-align: center;
+    padding: 42px 16px;
+    color: var(--faint);
+    background: var(--panel);
+    border: 1px dashed var(--line);
+    border-radius: var(--radius);
+    font-size: 13px;
+  }
+
+  .note-card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 16px 18px;
+  }
+  .note-card h2 { margin: 0; font-size: 15px; }
+  .note-card p { margin: 3px 0 10px; font-size: 12.5px; color: var(--muted); }
+  #note {
+    width: 100%;
+    min-height: 92px;
+    resize: vertical;
+    padding: 10px 12px;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+    background: var(--panel-2);
+    color: var(--txt);
+    outline: none;
+    line-height: 1.6;
+  }
+  #note:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
+
+  .dock {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    z-index: 30;
+    padding: 11px 24px;
+    background: color-mix(in srgb, var(--panel) 90%, transparent);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    border-top: 1px solid var(--line);
+  }
+  .dock-in { max-width: 1180px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .dock-info { display: flex; flex-direction: column; min-width: 0; }
+  .dock-info b { font-size: 13.5px; }
+  .dock-info span { font-size: 11.5px; color: var(--faint); }
+  .dock-btns { display: flex; gap: 8px; flex: none; }
+  .dock-btns button {
+    padding: 9px 16px;
+    border-radius: 11px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 650;
+    transition: all .15s ease;
+  }
+  .primary { border: none; background: var(--brand); color: #04251c; }
+  .primary:hover { filter: brightness(1.06); }
+  .ghost { border: 1px solid var(--line); background: transparent; color: var(--txt); }
+  .ghost:hover { border-color: var(--brand); color: var(--brand-ink); }
+
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 86px;
+    z-index: 40;
+    transform: translate(-50%, 8px);
+    padding: 9px 18px;
+    border-radius: 10px;
+    background: #10251d;
+    color: #ecf8f2;
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: all .22s ease;
+    box-shadow: 0 10px 30px -12px rgba(0, 0, 0, .5);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 880px) {
+    .hero { padding: 26px 0 24px; }
+    .hero h1 { font-size: 24px; }
+    .shell { grid-template-columns: 1fr; padding: 0 14px; margin-top: 16px; }
+    .side { position: static; max-height: none; }
+    .nav-list { flex-direction: row; flex-wrap: wrap; }
+    .nav-list a { padding: 4px 8px; }
+    .nav-list .nt { display: none; }
+    .legend { display: none; }
+    .dock { padding: 10px 14px; }
+    .dock-info span { display: none; }
+  }
+  @media print {
+    .side, .dock, .filters, #q { display: none; }
+    .shell { display: block; }
+    .item { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <span class="eyebrow">秋叶 Kano 启动器 · 7 分 16 秒介绍视频字幕整理</span>
+    <h1>Kano 新功能勾选清单</h1>
+    <p class="lead">根据视频字幕逐条整理，并与此前核实的仓库和本地逆向资料对照。想要哪项就点哪一行打勾，底部点「复制勾选结果」发回给我即可；也可以直接在「补充说明」里写要求。</p>
+    <div class="stats-row">
+      <div class="stat"><span class="num" id="selNum">0</span><span class="lab">已选</span></div>
+      <div class="stat"><span class="num" id="totNum">0</span><span class="lab">功能项</span></div>
+      <div class="stat"><span class="num" id="recNum">0/0</span><span class="lab">推荐项已选</span></div>
+      <div class="progress"><div id="progressBar"></div></div>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <div class="side-card">
+      <input id="q" type="search" placeholder="搜索功能、编号…" autocomplete="off">
+      <div class="filters" id="filters">
+        <button data-filter="all" class="on">全部</button>
+        <button data-filter="gap">我们没有的</button>
+        <button data-filter="rec">推荐优先</button>
+        <button data-filter="selected">已勾选</button>
+      </div>
+      <nav class="nav-list" id="navList"></nav>
+    </div>
+    <div class="side-card side-acts">
+      <button id="pickRec">选中全部推荐项</button>
+      <button id="clearAll">清空勾选</button>
+    </div>
+    <div class="legend">
+      <div class="row"><span class="tag st-none">没有</span><span class="tag st-partial">部分有</span><span class="tag st-have">已有</span> 对照现有启动器</div>
+      <div class="row"><span class="tag ft-rec">推荐</span><span class="tag ft-opt">可选</span><span class="tag ft-no">不建议</span> 结合学生版约束的建议，仅供参考</div>
+    </div>
+  </aside>
+
+  <main>
+    <div id="groups"></div>
+    <div class="empty" id="empty">没有匹配的功能项</div>
+
+    <section class="note-card" style="margin-top:16px">
+      <h2>补充说明</h2>
+      <p>上面没有但你也想要的功能，或者对某项的具体想法，写在这里，复制时会一并带上。</p>
+      <textarea id="note" placeholder="例如：优先做拖入工作流自动补节点和模型；模型市场只要推荐模型下载，不要 Civitai 浏览……"></textarea>
+    </section>
+  </main>
+</div>
+
+<div class="dock">
+  <div class="dock-in">
+    <div class="dock-info">
+      <b id="dockCount">已选 0 项</b>
+      <span>勾选会自动保存在本机浏览器，刷新不丢失</span>
+    </div>
+    <div class="dock-btns">
+      <button id="downloadBtn" class="ghost">下载 txt</button>
+      <button id="copyBtn" class="primary">复制勾选结果</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const GROUPS = [
+  {
+    id: "A", name: "工作台与界面", sub: "整体形态、主题、全局搜索与顶栏",
+    items: [
+      { code: "A1", name: "全新工作台架构（Electron + Go 执行引擎）", status: "none", fit: "no",
+        desc: "底层彻底换成 Electron 加 Go 执行引擎，保留熟悉的绘世图标；我们走单文件 exe 路线，此项属于技术选型差异。" },
+      { code: "A2", name: "深浅主题切换", status: "have", fit: "",
+        desc: "支持深浅主题；我们已有深色、浅色、品牌绿三套主题，且窗口标题栏同色。" },
+      { code: "A3", name: "Ctrl+K 全局搜索与命令面板", status: "none", fit: "opt",
+        desc: "一个快捷键搜应用、模型、命令，插件也能贡献命令与快捷键。" },
+      { code: "A4", name: "顶栏实时硬件监控", status: "partial", fit: "opt",
+        desc: "顶栏浮层可配置显存、显卡、内存；我们已有固定的资源条（CPU、内存、显存、GPU 温度），但不能配置显示项。" },
+      { code: "A5", name: "每个应用独立工作台与多页签", status: "none", fit: "no",
+        desc: "每个应用有独立工作台、多页签与后台保活；我们只服务 ComfyUI 单一应用。" },
+      { code: "A6", name: "内置 Web 文件管理器", status: "none", fit: "opt",
+        desc: "窗口内直接打开 WebUI 文件管理器，不用切到资源管理器。" },
+      { code: "A7", name: "运行日志查看", status: "partial", fit: "no",
+        desc: "Kano 把运行日志放在界面里；我们有后台日志采集，按学生版约定不向学生展示日志页。" },
+      { code: "A8", name: "多标签终端集成", status: "none", fit: "no",
+        desc: "多标签终端、实时日志集成在同一个窗口里；学生版不开放命令行。" }
+    ]
+  },
+  {
+    id: "B", name: "环境与安装", sub: "体检、安装向导、独立环境与旧整合包导入",
+    items: [
+      { code: "B1", name: "首次打开三步环境体检", status: "partial", fit: "rec",
+        desc: "首次打开自动引导：看硬件状态并提醒补装 Windows VC++ 运行库、把安装目录改到 C 盘以外的大空间盘、测联网与代理；第三步按显卡推荐起步应用。我们目前只有启动前检查与硬件检测。" },
+      { code: "B2", name: "应用市场一键安装 ComfyUI 整合包", status: "none", fit: "rec",
+        desc: "应用市场提供纯净版与 ComfyUI 整合包（固定验证过的核心、Python、PyTorch，自带 Manager 和 ControlNet 节点）；详情页选全新安装和目录后一键安装，自动克隆源码、用 uv 建独立环境、装好 PyTorch 与全部依赖，装完出现在左侧栏。" },
+      { code: "B3", name: "内置 uv 引擎与 Python 共享复用", status: "none", fit: "opt",
+        desc: "环境换成内置 uv 引擎，Python 共享复用，每个应用拥有完全独立的虚拟环境，装包快且互不污染。" },
+      { code: "B4", name: "安装时按显卡自动匹配 CUDA 与 PyTorch", status: "partial", fit: "rec",
+        desc: "N 卡默认 CUDA 12.6，50 系新卡可切 13.0，苹果 M 芯片自动选 MPS；我们有 PyTorch 页 7 组预设，但没有和安装流程联动。" },
+      { code: "B5", name: "安装向导内切换国内镜像", status: "partial", fit: "rec",
+        desc: "展开镜像与高级选项，把 GitHub、PyTorch、PyPI 换成国内源；我们 config 已有镜像配置，但不在安装流程里。" },
+      { code: "B6", name: "顶栏任务中心查看安装进度", status: "partial", fit: "opt",
+        desc: "克隆源码、建环境、装依赖全程在顶栏任务中心可看；我们的流式进度只出现在版本切换页。" },
+      { code: "B7", name: "导入旧秋叶整合包", status: "none", fit: "rec",
+        desc: "添加应用时从本地目录导入，选能看到 main.py 和 python 的那层；自动识别内置 Python 或上级 embedded Python，保留原模型路径配置，扫不到可手动更换 Python 的 exe；不改动旧整合包文件，老启动器照常可用。" },
+      { code: "B8", name: "整合包工坊：环境导出为轻量配方", status: "none", fit: "opt",
+        desc: "把环境导出成几 KB 的轻量配方，拖进 Kano 就能一键复现，还能附带推荐模型清单。" }
+    ]
+  },
+  {
+    id: "C", name: "工作流与生图", sub: "拖入 JSON 工作流、查缺补缺与表单化生图",
+    items: [
+      { code: "C1", name: "拖入 JSON 工作流直接渲染高清节点图", status: "none", fit: "rec",
+        desc: "网上看到好图或工作流，不用开网页，直接把 JSON 往 Kano 里一拖就渲染出高清节点图。" },
+      { code: "C2", name: "自动检测缺失节点与模型", status: "none", fit: "rec",
+        desc: "拖入工作流后自动查出缺失的节点和模型。" },
+      { code: "C3", name: "缺失节点去重后一键安装", status: "none", fit: "rec",
+        desc: "缺节点自动去重，一键安装并定位源仓库。" },
+      { code: "C4", name: "缺失模型有直链直接下载", status: "none", fit: "rec",
+        desc: "工作流里缺失的模型有直链就直接下载。" },
+      { code: "C5", name: "缺失模型按文件名跳转模型市场搜索", status: "none", fit: "rec",
+        desc: "没有直链时，带着文件名一键跳到模型市场搜索。" },
+      { code: "C6", name: "顶部表单模式：免连线直接生图", status: "none", fit: "rec",
+        desc: "几十个节点的工作流瞬间变成清爽的提示词和参数表单，不用碰连线就能直接生图。" },
+      { code: "C7", name: "生图实时潜空间预览", status: "none", fit: "opt",
+        desc: "生图过程中实时查看潜空间预览。" }
+    ]
+  },
+  {
+    id: "D", name: "加速与依赖", sub: "预编译轮子、加速组件与依赖冲突诊断",
+    items: [
+      { code: "D1", name: "预编译轮子仓库自动匹配", status: "partial", fit: "rec",
+        desc: "按 Python、PyTorch、CUDA 自动匹配预编译轮子，收录 Triton、SageAttention、FlashAttention、InsightFace 等；我们目前只能在 PyTorch 页按 7 组预设装 xformers。" },
+      { code: "D2", name: "常用加速组件内置管理", status: "partial", fit: "rec",
+        desc: "Windows Triton、SageAttention、FlashAttention、InsightFace 等折腾显卡的组件内置管理；当前环境已装 SageAttention，但没有管理入口。" },
+      { code: "D3", name: "加速组件装完一键启用参数", status: "none", fit: "rec",
+        desc: "组件装完自动写好启用参数，不用手动改启动脚本。" },
+      { code: "D4", name: "跨节点依赖诊断与冲突报告", status: "none", fit: "rec",
+        desc: "聚合根目录与 custom_nodes 下的多份 requirements.txt，输出缺失、版本冲突等报告（此项来自逆向资料，字幕未展开）。" }
+    ]
+  },
+  {
+    id: "E", name: "更新与快照", sub: "更新前快照、回滚、单节点回退与启动预检",
+    items: [
+      { code: "E1", name: "更新前自动保存快照", status: "none", fit: "rec",
+        desc: "更新前自动把核心版本、节点提交和依赖全部存成「时光胶囊」。" },
+      { code: "E2", name: "快照一键回滚", status: "partial", fit: "rec",
+        desc: "随时一键回滚；我们目前只有内核的「返回切换前」，不含节点与依赖级别的全量快照。" },
+      { code: "E3", name: "单节点回退上一版本", status: "none", fit: "rec",
+        desc: "单个节点也能秒退上一版。" },
+      { code: "E4", name: "安全模式", status: "none", fit: "opt",
+        desc: "配合跨节点依赖诊断的安全启动模式，出问题时先保证能进。" },
+      { code: "E5", name: "启动预检与一键修复", status: "partial", fit: "rec",
+        desc: "右上角启动预检通过后才打开 WebUI，并带标准修复动作；我们有启动前检查与崩溃自动重启，但缺少修复动作。" },
+      { code: "E6", name: "客户端双源自动更新", status: "have", fit: "",
+        desc: "GitHub 与国内双源自动更新；我们已是主备源、sha256 校验、退出替换与失败回滚。" }
+    ]
+  },
+  {
+    id: "F", name: "模型管理", sub: "模型市场、下载能力与多应用共享目录",
+    items: [
+      { code: "F1", name: "内置模型市场（Civitai + HuggingFace）", status: "none", fit: "rec",
+        desc: "模型市场直接内置 Civitai 和 HuggingFace，可浏览、搜索、看详情与版本。" },
+      { code: "F2", name: "模型市场自带 HuggingFace 镜像源", status: "partial", fit: "opt",
+        desc: "Kano 模型市场下载自带 HF 镜像；我们 config 已配 hf-mirror 与 ModelScope，但还没有市场。" },
+      { code: "F3", name: "多连接、断点续传、哈希校验", status: "none", fit: "rec",
+        desc: "模型下载支持多连接、断点续传与哈希校验。" },
+      { code: "F4", name: "已下载模型自动标「已拥有」", status: "none", fit: "opt",
+        desc: "下过的模型自动标记，避免重复下载。" },
+      { code: "F5", name: "本地模型库扫描与容量统计", status: "none", fit: "rec",
+        desc: "分类扫描本地模型并统计文件数与容量；现在只有目录入口宫格。" },
+      { code: "F6", name: "多套应用共享模型目录", status: "none", fit: "rec",
+        desc: "一键挂载旧整合包或 SD WebUI 的几百 G 模型，自动托管路径、零拷贝共用。" },
+      { code: "F7", name: "共享全局输出目录", status: "none", fit: "opt",
+        desc: "多套应用输出集中到一个目录，供图库统一汇总。" }
+    ]
+  },
+  {
+    id: "G", name: "输出图库", sub: "成图自动汇总、元数据搜索与 A/B 对比",
+    items: [
+      { code: "G1", name: "全部成图自动汇总图库", status: "none", fit: "rec",
+        desc: "图库自动汇总各应用的全部成图，不用手动翻文件夹。" },
+      { code: "G2", name: "无限平铺浏览", status: "none", fit: "opt",
+        desc: "大量图片无限平铺、瀑布流浏览。" },
+      { code: "G3", name: "按提示词、模型、LoRA、排除词秒搜", status: "none", fit: "rec",
+        desc: "利用生成元数据做全文搜索。" },
+      { code: "G4", name: "点开成图一键还原工作流", status: "none", fit: "rec",
+        desc: "从一张成图直接还原出当时的工作流。" },
+      { code: "G5", name: "双图滑块 A/B 对比", status: "none", fit: "opt",
+        desc: "选两张图拉滑块做 A/B 对比，画面和参数差异一目了然。" }
+    ]
+  },
+  {
+    id: "H", name: "远程算力", sub: "SSH 连接云端 Linux 或家里主机",
+    items: [
+      { code: "H1", name: "SSH 一键连接远端算力", status: "none", fit: "opt",
+        desc: "连接租用的云端 Linux 算力或家里主机。" },
+      { code: "H2", name: "自动部署远端后端与 WebUI", status: "none", fit: "opt",
+        desc: "自动在远端部署后端、uv 与 WebUI。" },
+      { code: "H3", name: "自动隧道转发到本地", status: "none", fit: "opt",
+        desc: "自动走隧道转发到本地，可看显存、传文件，开终端和本机一样。" },
+      { code: "H4", name: "关闭客户端后远端继续跑", status: "none", fit: "opt",
+        desc: "关掉客户端，远端任务照常运行。" }
+    ]
+  },
+  {
+    id: "I", name: "其他应用与插件生态", sub: "多应用支持、本地大模型与插件开源生态",
+    items: [
+      { code: "I1", name: "一键安装 llama.cpp 跑本地大模型", status: "none", fit: "opt",
+        desc: "免费，自带多模态聊天界面。" },
+      { code: "I2", name: "原生支持 SD WebUI 与 DeepSeek Harness", status: "none", fit: "no",
+        desc: "同一个工作台原生支持多类应用，偏离 ComfyUI 专用学生版定位。" },
+      { code: "I3", name: "插件市场与 11 个官方插件", status: "none", fit: "no",
+        desc: "插件化驱动，11 个官方插件；我们是固定功能模块，不走插件市场。" },
+      { code: "I4", name: "公开插件 SDK", status: "none", fit: "no",
+        desc: "开源 SDK，方便第三方写插件；与我们的维护模式不匹配。" },
+      { code: "I5", name: "插件热更新", status: "none", fit: "opt",
+        desc: "插件不用重启即可热更新。" },
+      { code: "I6", name: "插件签名与权限披露", status: "none", fit: "no",
+        desc: "插件清单权限模型与签名校验（来自逆向资料）。" }
+    ]
+  }
+];
+
+const ST_TEXT = { have: "已有", partial: "部分有", none: "没有" };
+const ST_CLASS = { have: "st-have", partial: "st-partial", none: "st-none" };
+const FIT_TEXT = { rec: "推荐", opt: "可选", no: "不建议" };
+const FIT_CLASS = { rec: "ft-rec", opt: "ft-opt", no: "ft-no" };
+const KEY = "kano-feature-picks-2026-12";
+
+const groupsEl = document.getElementById("groups");
+const navEl = document.getElementById("navList");
+const noteEl = document.getElementById("note");
+const qEl = document.getElementById("q");
+const toastEl = document.getElementById("toast");
+
+const state = { sel: new Set(), filter: "all", q: "" };
+const itemByCode = {};
+GROUPS.forEach(g => g.items.forEach(it => { itemByCode[it.code] = it; }));
+const TOTAL = Object.keys(itemByCode).length;
+const REC_TOTAL = GROUPS.reduce((n, g) => n + g.items.filter(it => it.fit === "rec").length, 0);
+
+function render() {
+  document.getElementById("totNum").textContent = TOTAL;
+  groupsEl.innerHTML = GROUPS.map(g => `
+    <section class="group" id="g-${g.id}">
+      <div class="g-head">
+        <span class="g-letter">${g.id}</span>
+        <div class="g-title"><h2>${g.name}</h2><p>${g.sub}</p></div>
+        <span class="g-count" id="cnt-${g.id}"></span>
+      </div>
+      <div class="items">
+        ${g.items.map(it => `
+          <label class="item" data-code="${it.code}" data-status="${it.status}" data-fit="${it.fit || ""}">
+            <input type="checkbox">
+            <span class="box"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <span class="body">
+              <span class="line1"><span class="code">${it.code}</span><span class="name">${it.name}</span></span>
+              <span class="desc">${it.desc}</span>
+              <span class="tags">
+                <span class="tag ${ST_CLASS[it.status]}">${ST_TEXT[it.status]}</span>
+                ${it.fit ? `<span class="tag ${FIT_CLASS[it.fit]}">${FIT_TEXT[it.fit]}</span>` : ""}
+              </span>
+            </span>
+          </label>`).join("")}
+      </div>
+    </section>`).join("");
+
+  navEl.innerHTML = GROUPS.map(g => `
+    <a href="#g-${g.id}">
+      <span class="nl">${g.id}</span>
+      <span class="nt">${g.name}</span>
+      <span class="nc" id="navcnt-${g.id}"></span>
+    </a>`).join("");
+}
+
+function syncChecks() {
+  document.querySelectorAll(".item").forEach(el => {
+    const on = state.sel.has(el.dataset.code);
+    el.classList.toggle("on", on);
+    el.querySelector("input").checked = on;
+  });
+}
+
+function refresh() {
+  let selCount = 0, recSel = 0;
+  GROUPS.forEach(g => {
+    let gsel = 0;
+    g.items.forEach(it => {
+      if (state.sel.has(it.code)) {
+        selCount++;
+        gsel++;
+        if (it.fit === "rec") recSel++;
+      }
+    });
+    const c = document.getElementById("cnt-" + g.id);
+    if (c) c.textContent = gsel + " / " + g.items.length;
+    const n = document.getElementById("navcnt-" + g.id);
+    if (n) {
+      n.textContent = gsel ? String(gsel) : "";
+      n.classList.toggle("has", gsel > 0);
+    }
+  });
+  document.getElementById("selNum").textContent = selCount;
+  document.getElementById("recNum").textContent = recSel + "/" + REC_TOTAL;
+  document.getElementById("progressBar").style.width = (TOTAL ? selCount / TOTAL * 100 : 0) + "%";
+  document.getElementById("dockCount").textContent = "已选 " + selCount + " 项";
+}
+
+function applyFilter() {
+  let visible = 0;
+  document.querySelectorAll(".group").forEach(sec => {
+    let any = false;
+    sec.querySelectorAll(".item").forEach(el => {
+      const it = itemByCode[el.dataset.code];
+      let show = true;
+      if (state.filter === "gap" && it.status !== "none") show = false;
+      if (state.filter === "rec" && it.fit !== "rec") show = false;
+      if (state.filter === "selected" && !state.sel.has(it.code)) show = false;
+      if (state.q) {
+        const hay = (it.code + " " + it.name + " " + it.desc).toLowerCase();
+        if (!hay.includes(state.q)) show = false;
+      }
+      el.style.display = show ? "" : "none";
+      if (show) { any = true; visible++; }
+    });
+    sec.style.display = any ? "" : "none";
+  });
+  document.getElementById("empty").style.display = visible ? "none" : "";
+}
+
+function save() {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ sel: Array.from(state.sel), note: noteEl.value }));
+  } catch (e) {}
+}
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove("show"), 1900);
+}
+
+function buildText() {
+  const picked = GROUPS
+    .map(g => ({ g, items: g.items.filter(it => state.sel.has(it.code)) }))
+    .filter(x => x.items.length > 0);
+  const n = picked.reduce((a, x) => a + x.items.length, 0);
+  const note = noteEl.value.trim();
+  if (!n && !note) return "";
+  const lines = [];
+  lines.push("秋叶 Kano 新功能勾选结果（已选 " + n + " 项）", "");
+  picked.forEach(({ g, items }) => {
+    lines.push("【" + g.id + " " + g.name + "】");
+    items.forEach(it => lines.push(it.code + " " + it.name));
+    lines.push("");
+  });
+  if (note) lines.push("补充说明：", note, "");
+  return lines.join("\n").trim();
+}
+
+async function copyText(t) {
+  try {
+    await navigator.clipboard.writeText(t);
+    return true;
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = t;
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+    return ok;
+  }
+}
+
+/* 初始化 */
+try {
+  const raw = JSON.parse(localStorage.getItem(KEY) || "{}");
+  if (Array.isArray(raw.sel)) raw.sel.forEach(c => { if (itemByCode[c]) state.sel.add(c); });
+  if (typeof raw.note === "string") noteEl.value = raw.note;
+} catch (e) {}
+
+render();
+syncChecks();
+refresh();
+applyFilter();
+
+/* 事件 */
+groupsEl.addEventListener("change", e => {
+  const cb = e.target.closest("input[type=checkbox]");
+  if (!cb) return;
+  const label = cb.closest(".item");
+  const code = label.dataset.code;
+  if (cb.checked) state.sel.add(code); else state.sel.delete(code);
+  label.classList.toggle("on", cb.checked);
+  save();
+  refresh();
+  applyFilter();
+});
+
+document.querySelectorAll("#filters button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.filter = btn.dataset.filter;
+    document.querySelectorAll("#filters button").forEach(b => b.classList.toggle("on", b === btn));
+    applyFilter();
+  });
+});
+
+qEl.addEventListener("input", () => {
+  state.q = qEl.value.trim().toLowerCase();
+  applyFilter();
+});
+
+noteEl.addEventListener("input", save);
+
+document.getElementById("pickRec").addEventListener("click", () => {
+  GROUPS.forEach(g => g.items.forEach(it => { if (it.fit === "rec") state.sel.add(it.code); }));
+  syncChecks();
+  save();
+  refresh();
+  applyFilter();
+  toast("已选中全部推荐项");
+});
+
+document.getElementById("clearAll").addEventListener("click", () => {
+  if (!state.sel.size) { toast("当前没有勾选"); return; }
+  if (!confirm("确定清空所有勾选吗？补充说明会保留。")) return;
+  state.sel.clear();
+  syncChecks();
+  save();
+  refresh();
+  applyFilter();
+  toast("已清空勾选");
+});
+
+document.getElementById("copyBtn").addEventListener("click", async () => {
+  const text = buildText();
+  if (!text) { toast("还没有勾选任何功能项"); return; }
+  const ok = await copyText(text);
+  toast(ok ? "已复制，粘贴发给我即可" : "复制失败，请手动复制");
+});
+
+document.getElementById("downloadBtn").addEventListener("click", () => {
+  const text = buildText();
+  if (!text) { toast("还没有勾选任何功能项"); return; }
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "Kano功能勾选结果.txt";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  toast("已下载 txt");
+});
+</script>
+</body>
+</html>

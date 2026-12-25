@@ -4,8 +4,14 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QBitmap, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMainWindow, QPushButton,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 import version
@@ -14,12 +20,15 @@ from core.process import ComfyProcess
 
 _NAV_ICONS = {
     "启动控制": "home",
-    "模型管理": "models",
     "插件管理": "plugins",
     "版本切换": "versions",
     "皮肤": "skins",
     "高级设置": "advanced",
     "环境同步": "sync",
+    "模型库": "library",
+    "工作流": "workflow",
+    "加速组件": "accel",
+    "图库": "gallery",
 }
 
 
@@ -88,7 +97,7 @@ class MainWindow(QMainWindow):
         sv.addLayout(self.nav_layout)
         sv.addStretch(1)
 
-        vl = QLabel(f"V{version.__version__}")
+        vl = QLabel(f"V{version.display_version()}")
         vl.setObjectName("VersionLabel")
         sv.addWidget(vl)
         outer.addWidget(side)
@@ -103,7 +112,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(wrap, 1)
 
         self.pages: list[dict] = []
-        self._nav_icons: list[tuple[str, "object", "object"]] = []
+        self._nav_icons: list[tuple[str, object, object]] = []
         self._load_modules()
 
     def _load_modules(self) -> None:
@@ -142,7 +151,7 @@ class MainWindow(QMainWindow):
                 if i < len(self._nav_icons):
                     _, normal, checked = self._nav_icons[i]
                     if normal is not None and checked is not None:
-                        w.setIcon(checked if on else normal)
+                        w.setIcon(checked if on else normal)  # pyright: ignore[reportArgumentType]
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

@@ -7,7 +7,6 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 hidden_imports = [
     "modules.mod_launch",
     "modules.mod_plugins",
-    "modules.mod_models",
     "modules.mod_versions",
     "modules.mod_skins",
     "modules.mod_advanced",
@@ -16,6 +15,9 @@ hidden_imports = [
     "core.diag",
     "core.updater",
     "core.gitops",
+    "modules.mod_library", "modules.mod_workflow", "modules.mod_accel", "modules.mod_gallery",
+    "core.snapshots", "core.healthcheck", "core.hardware", "core.wizard",
+    "core.downloader", "core.hf_market", "core.workflow", "core.accel", "core.gallery_index",
 ]
 
 # 排除用不到的 Qt 大模块，压体积

@@ -1,2 +1,6 @@
 # 仅打包阶段需要
 pyinstaller>=6.0
+
+# 静态检查门禁（tools/check.bat）
+ruff>=0.17
+pyright>=1.1.380

@@ -1,0 +1,22 @@
+{
+  "pythonVersion": "3.12",
+  "pythonPlatform": "Windows",
+  "venvPath": ".",
+  "venv": ".venv",
+  "include": ["main.py", "version.py", "core", "modules", "tools"],
+  "exclude": [
+    "**/__pycache__",
+    ".venv",
+    ".sync-repo",
+    "build",
+    "dist",
+    "_launcher",
+    ".workbuddy",
+    "packaging"
+  ],
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "error",
+  "reportAttributeAccessIssue": "warning",
+  "reportOptionalMemberAccess": "warning",
+  "reportOptionalIterable": "warning"
+}

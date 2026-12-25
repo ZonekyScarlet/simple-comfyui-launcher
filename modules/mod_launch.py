@@ -7,11 +7,19 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
 )
 
-from core import branding, runtime
+from core import branding, healthcheck, runtime, ui
 from core.bg import Bg
 
 TITLE = "启动控制"
@@ -223,6 +231,111 @@ def register(app, panel) -> None:
     env_summary.setToolTip(f"整合包路径：{root}")
     lay.addWidget(env_summary)
 
+    # ---------- 启动预检卡（默认隐藏，预检失败才出现） ----------
+    pre_card = QFrame()
+    pre_card.setObjectName("Card")
+    pre_card.hide()
+    pv = QVBoxLayout(pre_card)
+    pv.setContentsMargins(18, 12, 18, 12)
+    pv.setSpacing(8)
+    pv.addWidget(ui.h2("启动预检发现问题"))
+    pre_list = ui.muted("")
+    pv.addWidget(pre_list)
+    pre_row = QHBoxLayout()
+    pre_row.setSpacing(8)
+    pre_fix_btn = QPushButton("一键修复")
+    pre_fix_btn.setObjectName("PrimaryButton")
+    pre_fix_btn.setCursor(Qt.PointingHandCursor)
+    pre_row.addWidget(pre_fix_btn)
+    pre_row.addStretch(1)
+    pv.addLayout(pre_row)
+    lay.addWidget(pre_card)
+
+    pre_bg = Bg(panel)
+    pre_state: dict = {"issues": [], "busy": False, "signature": ""}
+
+    def _render_preflight() -> None:
+        issues = pre_state["issues"]
+        if not issues:
+            pre_card.hide()
+            return
+        lines = [
+            f"• {it.get('message') or it.get('key')}" + (f"（可用：{it.get('fix')}）" if it.get("fix") else "")
+            for it in issues
+        ]
+        pre_list.setText("\n".join(lines))
+        pre_fix_btn.setEnabled(not pre_state["busy"])
+        pre_card.show()
+
+    def _signature(items: list[dict]) -> str:
+        return "；".join(str(it.get("message") or it.get("key") or "") for it in items)
+
+    def _after_preflight(items) -> None:
+        failed = healthcheck.failed_items(items if isinstance(items, list) else [])
+        pre_state["issues"] = failed
+        pre_state["signature"] = _signature(failed)
+        _render_preflight()
+
+    def _refresh_preflight() -> None:
+        pre_bg.run(
+            lambda: healthcheck.run_preflight(cfg),
+            _after_preflight,
+            lambda _err: _after_preflight([]),
+        )
+
+    def _apply_all_fixes(keys: list[str]) -> list[tuple]:
+        out: list[tuple] = []
+        for k in keys:
+            ok, msg = healthcheck.apply_fix(cfg, k)
+            out.append((k, ok, msg))
+        return out
+
+    def _after_fixes(results) -> None:
+        pre_state["busy"] = False
+        results = results if isinstance(results, list) else []
+        done = [msg for _k, ok, msg in results if ok]
+        todo = [msg for _k, ok, msg in results if not ok]
+        # apply_fix 只改内存 cfg，同步进程端口并清掉旧预检结果
+        try:
+            app.proc.port = int(cfg.get("defaults", {}).get("port", 8188) or 8188)
+        except (TypeError, ValueError):
+            pass
+        app.proc.last_preflight = []
+        pre_state["issues"] = []
+        pre_state["signature"] = ""
+        _render_preflight()
+        text = ""
+        if done:
+            text += "已修复：\n" + "\n".join(f"• {m}" for m in done)
+        if todo:
+            text += ("\n\n" if text else "") + "仍需处理：\n" + "\n".join(f"• {m}" for m in todo)
+        if text:
+            QMessageBox.information(panel, "一键修复", text[:600])
+        # 需要重装依赖时，直接把学生带到「高级设置」页
+        if any(k == "deps" for k, _ok, _msg in results):
+            for i, pg in enumerate(getattr(app, "pages", []) or []):
+                if pg.get("title") == "高级设置" and hasattr(app, "_switch"):
+                    app._switch(i)  # noqa: SLF001
+                    break
+        _refresh_preflight()
+
+    def _on_fix_click() -> None:
+        if pre_state["busy"]:
+            return
+        keys = [str(it.get("key") or "") for it in pre_state["issues"]]
+        keys = [k for k in keys if k]
+        if not keys:
+            return
+        pre_state["busy"] = True
+        pre_fix_btn.setEnabled(False)
+        pre_bg.run(
+            lambda: _apply_all_fixes(keys),
+            _after_fixes,
+            lambda err: _after_fixes([("修复", False, str(err))]),
+        )
+
+    pre_fix_btn.clicked.connect(_on_fix_click)
+
     # ---------- 资源动态刷新 ----------
     def _apply_resources(r: dict) -> None:
         cp = r.get("cpu_percent")
@@ -310,7 +423,7 @@ def register(app, panel) -> None:
     threading.Thread(target=lambda: torch_result.update(runtime.detect_torch(cfg)), daemon=True).start()
 
     # ---------- 状态刷新 ----------
-    last_state = {"s": None}
+    last_state: dict[str, str | None] = {"s": None}
     torch_done = {"v": False}
 
     def open_browser():
@@ -337,9 +450,18 @@ def register(app, panel) -> None:
     }
 
     def refresh():
+        nonlocal torch_text
+        # 进程启动前的预检结果：只有通过失败项时才显示隐藏卡片
+        last = getattr(app.proc, "last_preflight", []) or []
+        failed = healthcheck.failed_items(last if isinstance(last, list) else [])
+        sig = _signature(failed)
+        if sig != pre_state["signature"]:
+            pre_state["issues"] = failed
+            pre_state["signature"] = sig
+            _render_preflight()
         st = app.proc.state
         dot.setStyleSheet(f"background-color: {_STATUS_COLOR.get(st, '#5a6774')}; border-radius: 5px;")
-        st_label.setText(_STATUS_TEXT.get(st, st))
+        st_label.setText(_STATUS_TEXT.get(st, str(st)))
         hint.setText(state_hint.get(st, state_hint["stopped"]))
         main_btn.setEnabled(st in ("stopped", "error"))
         main_btn.setText({"starting": "正在启动…", "stopping": "正在停止…", "running": "运行中"}.get(st, "一键启动"))

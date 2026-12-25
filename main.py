@@ -33,6 +33,18 @@ def main(argv: list[str] | None = None) -> int:
 
     win = MainWindow(cfg)
     win.show()
+    # 首次打开的三步环境体检；向导完成后会把 defaults.wizard.done 写回配置
+    if not (cfg.get("defaults", {}).get("wizard", {}) or {}).get("done", False):
+        from PySide6.QtCore import QTimer
+
+        def _first_wizard():
+            try:
+                from core.wizard import show_wizard
+                show_wizard(win)
+            except Exception:
+                pass
+
+        QTimer.singleShot(500, _first_wizard)
     return app.exec()
 
 

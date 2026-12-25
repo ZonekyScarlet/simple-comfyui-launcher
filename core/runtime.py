@@ -93,7 +93,7 @@ def detect_gpus() -> list[dict]:
         timeout=8,
     )
     if rc == 0:
-        for i, line in enumerate(l for l in (x.strip() for x in out.splitlines()) if l):
+        for i, line in enumerate(ln for ln in (x.strip() for x in out.splitlines()) if ln):
             gpus.append({"index": i, "name": line, "vram_mb": None})
     return gpus
 
@@ -177,6 +177,8 @@ def build_args(cfg: dict, gpu: dict | None = None) -> list[str]:
             args.append(flag)
     args += split_extra(d.get("extra_args", ""))
     args += resolve_preview(cfg)
+    from core import accel  # 函数内延迟导入，避免与 core.runtime 循环依赖
+    args += accel.enabled_args(cfg)
     return args
 
 
@@ -220,12 +222,14 @@ def check_dependencies(cfg: dict) -> list[tuple[str, bool, str]]:
     main_py = root / "ComfyUI" / "main.py"
 
     git_candidates = [root / "git" / "cmd" / "git.exe", root / "git" / "bin" / "git.exe"]
+    git_which = shutil.which("git")
+    ff_which = shutil.which("ffmpeg")
     git_path = next((p for p in git_candidates if p.exists()), None) or (
-        Path(shutil.which("git")) if shutil.which("git") else None
+        Path(git_which) if git_which else None
     )
     ff_candidates = [root / "ffmpeg" / "bin" / "ffmpeg.exe", root / "ffmpeg" / "ffmpeg.exe"]
     ff_path = next((p for p in ff_candidates if p.exists()), None) or (
-        Path(shutil.which("ffmpeg")) if shutil.which("ffmpeg") else None
+        Path(ff_which) if ff_which else None
     )
     return [
         ("Python", py.exists(), str(py)),
@@ -299,7 +303,7 @@ def sample_resources() -> dict:
     返回 {gpu_used_mb, gpu_total_mb, gpu_util, gpu_temp, mem_used_mb, mem_total_mb, cpu_percent}；
     无 NVIDIA 显卡时显存字段为 None。
     """
-    res = {
+    res: dict[str, int | float | None] = {
         "gpu_used_mb": None, "gpu_total_mb": None, "gpu_util": None,
         "gpu_temp": None,
         "mem_used_mb": None, "mem_total_mb": None, "cpu_percent": None,

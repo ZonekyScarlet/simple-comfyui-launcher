@@ -10,18 +10,29 @@ import concurrent.futures as cf
 import os
 import re
 import shutil
+import sys
 import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
 )
 
-from core import branding, gitops, ui
+from core import branding, gitops, snapshots, ui
 from core.bg import Bg as _Bg
 
 TITLE = "插件管理"
@@ -220,6 +231,15 @@ def _do_update(path: str, git_exe: str) -> dict:
     return {"rc": rc, "out": out}
 
 
+def _snapshot_guard(cfg: dict, reason: str, work) -> dict:
+    """更新动作发生前自动留快照（与原动作在同一后台线程串行执行）；失败只告警不阻断。"""
+    try:
+        snapshots.create_snapshot(cfg, reason)
+    except Exception as e:  # noqa: BLE001
+        print(f"[快照] 自动快照失败（不阻断操作）：{e}", file=sys.stderr)
+    return work()
+
+
 def _do_update_many(items: list[tuple[str, str]], git_exe: str) -> dict:
     """串行更新多个插件（避免并发 git 操作冲突），返回成功与失败名单。"""
     ok, failed = [], []
@@ -230,6 +250,11 @@ def _do_update_many(items: list[tuple[str, str]], git_exe: str) -> dict:
             res = {"rc": 1, "out": ""}
         (ok if res.get("rc") == 0 else failed).append(name)
     return {"ok": ok, "failed": failed}
+
+
+def _do_checkout(path: Path, commit: str, git_exe: str) -> dict:
+    rc, out = gitops.checkout(path, commit, timeout=90, git_exe=git_exe)
+    return {"rc": rc, "out": out}
 
 
 def _do_install(url: str, dest: Path, git_exe: str) -> dict:
@@ -456,7 +481,7 @@ def register(app, panel) -> None:
     bg = _Bg(panel)
     st: dict = {
         "busy": False, "rows": [], "filter": "all", "selected": set(),
-        "checked_updates": False, "row_btns": [],
+        "checked_updates": False, "row_btns": [], "prev_commits": {},
     }
 
     # ---------- 小工具 ----------
@@ -545,6 +570,14 @@ def register(app, panel) -> None:
         if st["checked_updates"]:
             visible.sort(key=lambda r: (-(r.get("behind", 0) > 0), r["name"].lower()))
 
+        prev_map = st.get("prev_commits") or {}
+        need_two = any(
+            r["is_git"] and r.get("behind", 0) > 0 and prev_map.get(r["dir_name"])
+            for r in visible
+        )
+        table.setColumnWidth(1, 112 if need_two else 62)
+        table.setColumnWidth(2, 212 if need_two else 260)
+
         table.blockSignals(True)
         st["row_btns"] = []
         table.setRowCount(0)
@@ -556,22 +589,37 @@ def register(app, panel) -> None:
             c0.setData(Qt.UserRole, r["dir_name"])
             table.setItem(row_i, 0, c0)
 
+            acts: list[QPushButton] = []
             if r["is_git"] and r.get("behind", 0) > 0:
                 ubtn = QPushButton("更新")
                 ubtn.setObjectName("RowUpdateBtn")
                 ubtn.setCursor(Qt.PointingHandCursor)
-                ubtn.setFixedHeight(24)
+                ubtn.setFixedSize(48, 24)
                 ubtn.setEnabled(not st["busy"])
                 ubtn.setToolTip(f"更新 {r['name']}")
                 ubtn.clicked.connect(lambda checked=False, row=r: _on_update_one(row))
+                acts.append(ubtn)
+            prev_commit = prev_map.get(r["dir_name"]) if r["is_git"] else ""
+            if prev_commit:
+                rbtn = QPushButton("回退")
+                rbtn.setObjectName("RowUpdateBtn")
+                rbtn.setCursor(Qt.PointingHandCursor)
+                rbtn.setFixedSize(48, 24)
+                rbtn.setEnabled(not st["busy"])
+                rbtn.setToolTip(f"把 {r['name']} 回退到更新前的版本 {str(prev_commit)[:7]}")
+                rbtn.clicked.connect(lambda checked=False, row=r, c=prev_commit: _on_rollback(row, c))
+                acts.append(rbtn)
+            if acts:
                 holder = QWidget()
                 hl = QHBoxLayout(holder)
                 hl.setContentsMargins(0, 0, 0, 0)
+                hl.setSpacing(4)
                 hl.setAlignment(Qt.AlignCenter)
-                hl.addWidget(ubtn)
+                for b in acts:
+                    hl.addWidget(b)
                 holder.setStyleSheet("background: transparent; border: none;")
                 table.setCellWidget(row_i, 1, holder)
-                st["row_btns"].append(ubtn)
+                st["row_btns"].extend(acts)
 
             c1 = QTableWidgetItem(r["name"])
             f = c1.font()
@@ -650,6 +698,7 @@ def register(app, panel) -> None:
         _render_filtered()
         if not st["busy"]:
             _set_status(notice if notice is not None else "就绪")
+        _load_prev_commits()
 
     # ---------- 检查更新（查询远端日期） ----------
     def _on_check_updates() -> None:
@@ -686,13 +735,13 @@ def register(app, panel) -> None:
         _set_status(f"已检查 {checked} 个插件的远端日期" if checked else "检查完成，暂无远端日期信息")
 
     # ---------- 更新（单个 / 选中 / 全部） ----------
-    def _start_update(items: list[tuple[str, str]], label: str) -> None:
+    def _start_update(items: list[tuple[str, str]], label: str, reason: str = "插件更新前保护") -> None:
         if st["busy"] or not items:
             return
         git_exe = gitops.find_git(cfg)
         _set_busy(f"正在更新 {label}…")
         bg.run(
-            lambda: _do_update_many(items, git_exe),
+            lambda: _snapshot_guard(cfg, reason, lambda: _do_update_many(items, git_exe)),
             lambda res: _after_update_many(label, res),
             lambda err: _after_update_many(label, {"ok": [], "failed": [n for n, _ in items]}),
         )
@@ -715,16 +764,80 @@ def register(app, panel) -> None:
     def _on_update_one(row: dict) -> None:
         if st["busy"] or not row.get("is_git"):
             return
-        _start_update([(row["name"], row["path"])], row["name"])
+        _start_update([(row["name"], row["path"])], row["name"], f"更新插件 {row['name']} 前保护")
 
     def _on_update_selected() -> None:
         sel = _selected_rows()
         items = [(r["name"], r["path"]) for r in sel if r["is_git"]]
-        _start_update(items, f"选中的 {len(items)} 个插件")
+        _start_update(items, f"选中的 {len(items)} 个插件", "批量更新前保护")
 
     def _on_update_all() -> None:
         items = [(r["name"], r["path"]) for r in st["rows"] if r["is_git"] and r.get("behind", 0) > 0]
-        _start_update(items, f"全部 {len(items)} 个可更新插件")
+        _start_update(items, f"全部 {len(items)} 个可更新插件", "更新全部前保护")
+
+    # ---------- E3：单节点回退到上一次更新前的提交 ----------
+    def _load_prev_commits() -> None:
+        bg.run(
+            lambda: snapshots.previous_commits_map(cfg, custom_dir),
+            lambda m: _after_prev_commits(m),
+            lambda err: _after_prev_commits({}),
+        )
+
+    def _after_prev_commits(m: dict) -> None:
+        st["prev_commits"] = m if isinstance(m, dict) else {}
+        _render_filtered()
+
+    def _on_rollback(row: dict, commit: str) -> None:
+        if st["busy"] or not commit:
+            return
+        _set_busy(f"正在检查 {row['name']} 的本地修改…")
+        path = Path(row["path"])
+        bg.run(
+            lambda: gitops.status_porcelain(path, git_exe=gitops.find_git(cfg)),
+            lambda changes, r=row, c=commit: _after_dirty_check(r, c, changes),
+            lambda _err, r=row, c=commit: _after_dirty_check(r, c, []),
+        )
+
+    def _after_dirty_check(row: dict, commit: str, changes: list) -> None:
+        st["busy"] = False
+        _apply_buttons()
+        if changes:
+            QMessageBox.warning(
+                panel, "无法回退",
+                f"「{row['name']}」有 {len(changes)} 处未提交的本地修改。\n"
+                "为避免覆盖你的改动，已取消回退；请先让助手协助处理这些修改。",
+            )
+            _set_status("已取消回退：插件存在未提交修改")
+            return
+        ans = QMessageBox.question(
+            panel, "回退插件",
+            f"确定把「{row['name']}」回退到更新前的版本（{str(commit)[:7]}）吗？\n\n"
+            "操作前请先停止 ComfyUI；回退前会自动保存一份保护快照。",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        _set_busy(f"正在回退 {row['name']}…")
+        path = Path(row["path"])
+        bg.run(
+            lambda: _snapshot_guard(
+                cfg, f"回退插件 {row['name']} 前保护",
+                lambda: _do_checkout(path, commit, gitops.find_git(cfg)),
+            ),
+            lambda res, r=row: _after_rollback(r, res),
+            lambda err, r=row: _after_rollback(r, {"rc": 1}),
+        )
+
+    def _after_rollback(row: dict, res: dict) -> None:
+        st["busy"] = False
+        if res.get("rc") == 0:
+            _set_status(f"{row['name']} 已回退到更新前的版本，{_restart_suffix()}")
+            QMessageBox.information(panel, "回退完成", f"「{row['name']}」已回退到更新前的版本，重启 ComfyUI 后生效。")
+        else:
+            _set_status(f"{row['name']} 回退失败")
+            QMessageBox.warning(panel, "回退失败", "回退失败，可能是本地仓库缺少该版本或存在冲突，请让助手协助处理。")
+        st["checked_updates"] = False
+        _rescan(notice=f"{row['name']} 已回退，{_restart_suffix()}" if res.get("rc") == 0 else "回退失败")
 
     # ---------- 启用 / 禁用（目录改名） ----------
     def _on_toggle_selected(enable: bool) -> None:

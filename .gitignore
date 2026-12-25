@@ -21,6 +21,7 @@ config.local.json
 *.bak
 
 # 工具与系统
+.ruff_cache/
 .workbuddy/
 .idea/
 .vscode/

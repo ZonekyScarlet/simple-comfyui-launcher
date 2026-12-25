@@ -15,7 +15,7 @@ class Bg:
     """
 
     def __init__(self, parent):
-        self._q: "queue.Queue" = queue.Queue()
+        self._q: queue.Queue = queue.Queue()
         self._timer = QTimer(parent)
         self._timer.timeout.connect(self._drain)
         self._timer.start(100)

@@ -4,18 +4,38 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+from collections import deque
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
-    QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSpinBox,
-    QVBoxLayout, QWidget,
+    QAbstractSpinBox,
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
 )
 
+from core import branding, hardware, runtime
 from core import config as config_mod
-from core import runtime
-from core.ui import card as _card, h2 as _h2, muted as _muted, row_label as _row_label
-from version import __version__
+from core.bg import Bg
+from core.ui import card as _card
+from core.ui import h2 as _h2
+from core.ui import muted as _muted
+from core.ui import row_label as _row_label
+from version import __version__, display_version
 
 TITLE = "高级设置"
 ORDER = 6
@@ -363,7 +383,7 @@ def register(app, panel) -> None:
     upd_row.setSpacing(10)
     upd_title = _h2("版本更新")
     upd_row.addWidget(upd_title)
-    ver_lbl = QLabel(f"当前版本 V{__version__}")
+    ver_lbl = QLabel(f"当前版本 V{display_version()}")
     ver_lbl.setObjectName("Muted")
     upd_row.addWidget(ver_lbl)
     upd_row.addStretch(1)
@@ -691,3 +711,278 @@ def register(app, panel) -> None:
         env_vals[-1].setText(txt)
 
     threading.Thread(target=_detect_torch_env, daemon=True).start()
+
+    # ======================= 第 2 期：运行日志 / 导入旧整合包 / 体检与显示项（靠下、默认收起） =======================
+    adv_pal = branding.palette_for(branding.theme_key(cfg))
+    log_bg = Bg(panel)
+    bundle_bg = Bg(panel)
+
+    # ---------- A7：运行日志（折叠，默认收起） ----------
+    log_card = _card()
+    log_v = QVBoxLayout(log_card)
+    log_v.setContentsMargins(20, 14, 20, 14)
+    log_v.setSpacing(8)
+    log_header = QPushButton("▸  运行日志（默认收起）")
+    log_header.setObjectName("CollapseHeader")
+    log_header.setCheckable(True)
+    log_header.setCursor(Qt.PointingHandCursor)
+    log_v.addWidget(log_header)
+
+    log_body = QWidget()
+    log_b = QVBoxLayout(log_body)
+    log_b.setContentsMargins(0, 6, 0, 2)
+    log_b.setSpacing(8)
+    log_tools = QHBoxLayout()
+    log_tools.setSpacing(8)
+    log_filter = QLineEdit()
+    log_filter.setPlaceholderText("按关键字过滤（留空显示全部）")
+    log_filter.setMaximumWidth(280)
+    log_refresh = QPushButton("刷新")
+    log_copy = QPushButton("复制")
+    log_open = QPushButton("打开日志目录")
+    for b in (log_refresh, log_copy, log_open):
+        b.setCursor(Qt.PointingHandCursor)
+        log_tools.addWidget(b)
+    log_tools.addWidget(log_filter, 1)
+    log_b.addLayout(log_tools)
+
+    log_view = QPlainTextEdit()
+    log_view.setReadOnly(True)
+    log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
+    log_view.setMinimumHeight(220)
+    log_view.setStyleSheet(
+        f"QPlainTextEdit {{ background: {adv_pal['input_bg']}; color: {adv_pal['input_text']}; "
+        f"border: 1px solid {adv_pal['card_border']}; border-radius: 6px; padding: 8px; }}"
+    )
+    log_b.addWidget(log_view, 1)
+    log_status = _muted("展开后自动读取最近的运行日志。")
+    log_b.addWidget(log_status)
+    log_body.setVisible(False)
+    log_v.addWidget(log_body)
+    bl.addWidget(log_card)
+
+    # ---------- B7：导入旧整合包（折叠，默认收起） ----------
+    bundle_card = _card()
+    bundle_v = QVBoxLayout(bundle_card)
+    bundle_v.setContentsMargins(20, 14, 20, 14)
+    bundle_v.setSpacing(8)
+    bundle_header = QPushButton("▸  导入旧整合包（默认收起）")
+    bundle_header.setObjectName("CollapseHeader")
+    bundle_header.setCheckable(True)
+    bundle_header.setCursor(Qt.PointingHandCursor)
+    bundle_v.addWidget(bundle_header)
+
+    bundle_body = QWidget()
+    bundle_b = QVBoxLayout(bundle_body)
+    bundle_b.setContentsMargins(0, 6, 0, 2)
+    bundle_b.setSpacing(8)
+    bundle_row = QHBoxLayout()
+    bundle_row.setSpacing(8)
+    bundle_choose = QPushButton("选择目录…")
+    bundle_take = QPushButton("一键接管")
+    bundle_take.setObjectName("PrimaryButton")
+    bundle_back = QPushButton("切回上一套")
+    for b in (bundle_choose, bundle_take, bundle_back):
+        b.setCursor(Qt.PointingHandCursor)
+        bundle_row.addWidget(b)
+    bundle_row.addStretch(1)
+    bundle_b.addLayout(bundle_row)
+    bundle_info = _muted("选择旧秋叶整合包根目录，只读识别 Python、ComfyUI 与模型目录；接管只改路径配置，不移动或删除任何文件。")
+    bundle_b.addWidget(bundle_info)
+    bundle_body.setVisible(False)
+    bundle_v.addWidget(bundle_body)
+    bl.addWidget(bundle_card)
+
+    # ---------- 环境体检重新打开（不显眼的一行） ----------
+    maint_row = QHBoxLayout()
+    maint_row.setSpacing(10)
+    maint_row.addWidget(_muted("需要重新检查硬件、目录与网络时，可再运行一次三步体检。"), 1)
+    wizard_btn = QPushButton("重新运行环境体检")
+    wizard_btn.setCursor(Qt.PointingHandCursor)
+    maint_row.addWidget(wizard_btn)
+    bl.addLayout(maint_row)
+
+    # ======================= 新增逻辑 =======================
+    log_state: dict[str, object] = {"lines": [], "path": "", "dir": ""}
+    bundle_state: dict[str, object] = {"result": {}}
+    prev_paths = {"comfyui_root": "", "python_exe": ""}
+    prev_cfg = d.get("bundle_previous")
+    if isinstance(prev_cfg, dict):
+        prev_paths["comfyui_root"] = str(prev_cfg.get("comfyui_root") or "")
+        prev_paths["python_exe"] = str(prev_cfg.get("python_exe") or "")
+
+    def _log_lines_limit() -> int:
+        lv_cfg = d.get("log_viewer")
+        if not isinstance(lv_cfg, dict):
+            return 200
+        try:
+            return max(20, min(2000, int(lv_cfg.get("lines", 200))))
+        except (TypeError, ValueError):
+            return 200
+
+    def _log_worker() -> dict:
+        root = Path(str(d.get("comfyui_root", "") or ""))
+        log_dir = root / "_launcher" / "logs"
+        limit = _log_lines_limit()
+        proc_path = getattr(getattr(app, "proc", None), "log_path", None)
+        path = Path(str(proc_path)) if proc_path else None
+        if path is None or not path.is_file():
+            try:
+                cands = sorted(
+                    (p for p in log_dir.glob("comfy_*.log") if p.is_file()),
+                    key=lambda p: p.stat().st_mtime, reverse=True,
+                )
+                path = cands[0] if cands else None
+            except OSError:
+                path = None
+        lines: list[str] = []
+        err = ""
+        if path is None:
+            err = "尚未生成运行日志：启动一次 ComfyUI 后即可在这里查看，日志目录为 " + str(log_dir)
+        else:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    lines = [ln.rstrip("\r\n") for ln in deque(f, maxlen=limit)]
+            except OSError as e:
+                err = f"日志读取失败：{e}"
+        return {"path": str(path) if path else "", "dir": str(log_dir), "lines": lines, "error": err}
+
+    def _visible_log_text() -> str:
+        kw = log_filter.text().strip()
+        lines = log_state["lines"]
+        if not isinstance(lines, list):
+            return ""
+        return "\n".join(ln for ln in lines if not kw or kw.lower() in str(ln).lower())
+
+    def _render_log(err: str = "") -> None:
+        lines = log_state["lines"] if isinstance(log_state["lines"], list) else []
+        kw = log_filter.text().strip()
+        shown = [ln for ln in lines if not kw or kw.lower() in str(ln).lower()]
+        log_view.setPlainText("\n".join(str(ln) for ln in shown))
+        if err:
+            log_status.setText(err)
+        elif not lines:
+            log_status.setText("日志为空，或尚未启动过 ComfyUI。")
+        else:
+            suffix = f"（关键字：{kw}）" if kw else ""
+            log_status.setText(
+                f"共读取 {len(lines)} 行，显示 {len(shown)} 行{suffix}　来源：{log_state['path'] or log_state['dir']}"
+            )
+
+    def _after_log(res: dict) -> None:
+        data = res if isinstance(res, dict) else {}
+        log_state["lines"] = list(data.get("lines") or [])
+        log_state["path"] = str(data.get("path") or "")
+        log_state["dir"] = str(data.get("dir") or "")
+        _render_log(str(data.get("error") or ""))
+
+    def _load_log() -> None:
+        log_status.setText("正在读取日志…")
+        log_bg.run(_log_worker, _after_log, lambda e: _after_log({"error": f"日志读取失败：{e}"}))
+
+    def _toggle_log(checked: bool) -> None:
+        log_body.setVisible(bool(checked))
+        log_header.setText(("▾  " if checked else "▸  ") + "运行日志（默认收起）")
+        if checked and not log_state["lines"]:
+            _load_log()
+
+    def _copy_log() -> None:
+        text = _visible_log_text()
+        if not text:
+            _set_status("日志为空，没有可复制的内容")
+            return
+        QApplication.clipboard().setText(text)
+        _set_status("已复制当前显示的日志内容")
+
+    def _open_log_dir() -> None:
+        p = Path(str(log_state["dir"] or ""))
+        if not p.is_dir():
+            QMessageBox.information(panel, "提示", "日志目录还不存在，启动一次 ComfyUI 后会自动生成。")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
+    def _toggle_bundle(checked: bool) -> None:
+        bundle_body.setVisible(bool(checked))
+        bundle_header.setText(("▾  " if checked else "▸  ") + "导入旧整合包（默认收起）")
+
+    def _sync_back_btn() -> None:
+        bundle_back.setEnabled(bool(prev_paths.get("comfyui_root")))
+
+    def _after_scan(res: dict) -> None:
+        data = res if isinstance(res, dict) else {}
+        bundle_state["result"] = data
+        ok = bool(data.get("ok"))
+        notes = [str(n) for n in (data.get("notes") or [])]
+        cats = [k for k in (data.get("model_paths") or {}) if k != "models"]
+        head = ("识别成功，可点「一键接管」。" if ok else "识别不完整，建议重新选择整合包根目录。")
+        detail = "　".join(notes[:3])
+        if cats:
+            detail += f"　分类目录：{'、'.join(cats[:8])}" + ("…" if len(cats) > 8 else "")
+        bundle_info.setText(head + "  " + detail)
+        bundle_take.setEnabled(ok)
+
+    def _choose_bundle() -> None:
+        start = str(d.get("comfyui_root", "") or "")
+        chosen = QFileDialog.getExistingDirectory(panel, "选择旧整合包根目录", start if os.path.isdir(start) else "")
+        if not chosen:
+            return
+        bundle_info.setText("正在只读识别旧整合包（后台进行）…")
+        bundle_take.setEnabled(False)
+        bundle_bg.run(
+            lambda: hardware.scan_bundle(chosen),
+            _after_scan,
+            lambda e: _after_scan({"ok": False, "notes": [f"识别失败：{e}"], "model_paths": {}}),
+        )
+
+    def _takeover() -> None:
+        data = bundle_state.get("result")
+        r = data if isinstance(data, dict) else {}
+        if not r.get("ok"):
+            QMessageBox.information(panel, "提示", "请先选择目录并完成识别，再执行接管。")
+            return
+        old_root = str(d.get("comfyui_root", "") or "")
+        old_py = str(d.get("python_exe", "") or "")
+        if old_root or old_py:
+            prev_paths["comfyui_root"] = old_root
+            prev_paths["python_exe"] = old_py
+            d["bundle_previous"] = dict(prev_paths)
+        d["comfyui_root"] = str(r.get("comfyui_root") or "")
+        d["python_exe"] = str(r.get("python_exe") or "")
+        _save("已接管旧整合包路径并保存")
+        path_edit.setText(str(d["comfyui_root"]))
+        bundle_info.setText(f"已接管：{d['comfyui_root']}　仅修改路径配置，重启 ComfyUI 后生效；可点「切回上一套」恢复。")
+        _sync_back_btn()
+
+    def _switch_back() -> None:
+        if not prev_paths.get("comfyui_root"):
+            QMessageBox.information(panel, "提示", "还没有记录上一套路径。")
+            return
+        cur = {"comfyui_root": str(d.get("comfyui_root", "") or ""), "python_exe": str(d.get("python_exe", "") or "")}
+        d["comfyui_root"] = prev_paths["comfyui_root"]
+        d["python_exe"] = prev_paths["python_exe"] or "python\\python.exe"
+        prev_paths.update(cur)
+        d["bundle_previous"] = dict(prev_paths)
+        _save("已切回上一套路径并保存")
+        path_edit.setText(str(d["comfyui_root"]))
+        bundle_info.setText(f"已切回上一套：{d['comfyui_root']}　重启 ComfyUI 后生效。")
+
+    def _open_wizard() -> None:
+        try:
+            from core.wizard import show_wizard
+            show_wizard(app, force=True)
+        except Exception as e:  # noqa: BLE001
+            _set_status(f"体检向导打开失败：{e}")
+
+    # ---------- 新增信号连接 ----------
+    log_header.toggled.connect(_toggle_log)
+    log_filter.textChanged.connect(lambda _text: _render_log())
+    log_refresh.clicked.connect(_load_log)
+    log_copy.clicked.connect(_copy_log)
+    log_open.clicked.connect(_open_log_dir)
+    bundle_header.toggled.connect(_toggle_bundle)
+    bundle_choose.clicked.connect(_choose_bundle)
+    bundle_take.clicked.connect(_takeover)
+    bundle_back.clicked.connect(_switch_back)
+    wizard_btn.clicked.connect(_open_wizard)
+    bundle_take.setEnabled(False)
+    _sync_back_btn()

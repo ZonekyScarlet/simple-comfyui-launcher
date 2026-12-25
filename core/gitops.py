@@ -343,7 +343,7 @@ def recent_tags(path, n: int = 60, git_exe: str | None = None) -> list[dict]:
         count = 60
     fmt = "%(refname:short)%09%(objectname)%09%(*objectname)%09%(creatordate:iso8601)%09%(subject)"
     rc, out = run_git(
-        ["for-each-ref", "--sort=-creatordate", "--count=%d" % count,
+        ["for-each-ref", "--sort=-creatordate", f"--count={count}",
          "--format=" + fmt, "refs/tags"],
         path, timeout=30, git_exe=git_exe,
     )

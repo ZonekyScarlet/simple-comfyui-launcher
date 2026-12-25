@@ -551,9 +551,10 @@ def logo_pixmap_path(cfg: dict) -> str:
     return str(resource_path(rel))
 
 
-def nav_icon(name: str, color: str) -> "QIcon":
+def nav_icon(name: str, color: str) -> QIcon:
     """自绘 20x20 单色线性导航图标，不依赖字体与图片资源。"""
     import math
+
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
@@ -599,12 +600,41 @@ def nav_icon(name: str, color: str) -> "QIcon":
         p.drawEllipse(6, 6, 8, 8)
         for a in range(0, 360, 45):
             rad = math.radians(a)
-            p.drawLine(10 + 7 * math.cos(rad), 10 + 7 * math.sin(rad),
-                       10 + 9 * math.cos(rad), 10 + 9 * math.sin(rad))
+            p.drawLine(int(10 + 7 * math.cos(rad)), int(10 + 7 * math.sin(rad)),
+                       int(10 + 9 * math.cos(rad)), int(10 + 9 * math.sin(rad)))
     elif name == "sync":
         p.drawArc(4, 4, 12, 12, 30 * 16, 280 * 16)
         p.drawLine(13, 3, 16, 6)
         p.drawLine(13, 9, 16, 6)
+    elif name == "library":
+        p.drawRect(3, 3, 14, 4)
+        p.drawRect(3, 8, 14, 4)
+        p.drawRect(3, 13, 14, 4)
+        p.drawLine(6, 3, 6, 7)
+        p.drawLine(6, 8, 6, 12)
+        p.drawLine(6, 13, 6, 17)
+    elif name == "workflow":
+        p.drawRect(3, 3, 5, 5)
+        p.drawRect(12, 3, 5, 5)
+        p.drawRect(7, 12, 6, 5)
+        p.drawLine(8, 5, 12, 5)
+        p.drawLine(5, 8, 5, 10)
+        p.drawLine(5, 10, 15, 10)
+        p.drawLine(15, 8, 15, 10)
+        p.drawLine(10, 10, 10, 12)
+    elif name == "accel":
+        p.drawLine(12, 2, 5, 11)
+        p.drawLine(5, 11, 9, 11)
+        p.drawLine(9, 11, 7, 18)
+        p.drawLine(7, 18, 15, 9)
+        p.drawLine(15, 9, 11, 9)
+        p.drawLine(11, 9, 12, 2)
+    elif name == "gallery":
+        p.drawRect(3, 4, 14, 12)
+        p.drawLine(3, 13, 8, 9)
+        p.drawLine(8, 9, 11, 12)
+        p.drawLine(11, 12, 17, 9)
+        p.drawEllipse(13, 6, 2, 2)
     else:
         p.drawEllipse(5, 5, 10, 10)
     p.end()

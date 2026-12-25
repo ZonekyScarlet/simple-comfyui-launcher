@@ -10,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from core import diag, runtime
+from core import diag, healthcheck, runtime
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -109,6 +109,7 @@ class ComfyProcess:
         self.port = int(cfg.get("defaults", {}).get("port", 8188))
         self.log_path: Path | None = None
         self.error_hint = ""
+        self.last_preflight: list[dict] = []
         self.last_exit_code: int | None = None
         self.tail: collections.deque[str] = collections.deque(maxlen=200)
         self._proc: subprocess.Popen | None = None
@@ -132,6 +133,19 @@ class ComfyProcess:
             self.restart_count = 0
             self._stopping = False
             self.error_hint = ""
+            self.last_preflight = []
+            if healthcheck.enabled(self.cfg):
+                try:
+                    issues = healthcheck.run_preflight(self.cfg)
+                except Exception:  # noqa: BLE001
+                    issues = []
+                self.last_preflight = issues
+                failed = healthcheck.failed_items(issues)
+                if failed:
+                    hint = "启动预检未通过：" + "；".join(
+                        str(it.get("message") or it.get("key") or "未知问题") for it in failed
+                    )
+                    return self._fail_preflight(hint)
             return self._spawn()
 
     def _fail_preflight(self, hint: str) -> bool:

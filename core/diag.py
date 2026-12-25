@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import json
-import os
 import platform
 import re
 import shutil
@@ -58,7 +57,7 @@ def classify_error(text: str) -> tuple[str, str]:
         m = re.search(pat, text, re.I)
         if m:
             return etype, m.group(0).strip()[:300]
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return "UnknownError", (lines[-1][:300] if lines else "")
 
 

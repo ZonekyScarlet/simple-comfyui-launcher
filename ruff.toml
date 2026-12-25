@@ -1,0 +1,11 @@
+# Ruff 静态检查配置：只保留高信号规则，作为打包前门禁（tools/check.bat）
+target-version = "py312"
+line-length = 140
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4"]
+exclude = [".venv", ".sync-repo", "build", "dist", "_launcher", ".workbuddy", "packaging"]
+
+[lint.per-file-ignores]
+# publish_env.py 先把仓库根目录加入 sys.path 再导入，E402 属刻意写法
+"tools/publish_env.py" = ["E402"]

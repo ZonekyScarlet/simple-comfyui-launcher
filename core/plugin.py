@@ -44,7 +44,12 @@ def load_modules(app) -> list[dict]:
             panel = make_panel()
             mod.register(app, panel)
             loaded.append({"name": name, "title": title, "order": order, "panel": panel})
-        except Exception:
+        except Exception as exc:
+            # 旧 config 残留已删除模块的注册项：目标模块自身不存在则静默跳过
+            target = f"modules.{name}"
+            if isinstance(exc, ModuleNotFoundError) and (exc.name or "").startswith(target):
+                print(f"[plugin] 模块 {target} 不存在，已跳过注册项 {name}", file=sys.stderr)
+                continue
             err = traceback.format_exc()
             print(f"[plugin] {name} 加载失败:\n{err}", file=sys.stderr)
             loaded.append({
