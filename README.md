@@ -5,7 +5,7 @@
 ## 状态
 
 - 当前阶段：P0~P5 完成 + 环境同步（发布/同步内核与插件清单到 sync 分支）
-- 版本：见 `version.py`（1.0.0）
+- 版本：见 `version.py`（1.0.1）
 - 文档：[`docs/CLI与诊断约定.md`](docs/CLI与诊断约定.md)、[`docs/环境同步说明.md`](docs/环境同步说明.md)、[`docs/发布说明.md`](docs/发布说明.md)
 - 报错约定：失败时写 `<ComfyUI 根目录>/launcher_error.json`，成功即删
 - 打包产物：`dist/ComfyUI启动器.exe`（单文件，约 48 MB）

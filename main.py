@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     branding.apply_theme(app, cfg)
 
     win = MainWindow(cfg)
+    app.aboutToQuit.connect(win.proc.shutdown)
     win.show()
     # 首次打开的三步环境体检；向导完成后会把 defaults.wizard.done 写回配置
     if not (cfg.get("defaults", {}).get("wizard", {}) or {}).get("done", False):

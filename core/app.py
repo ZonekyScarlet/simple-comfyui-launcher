@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 import version
 from core import branding, plugin
 from core.process import ComfyProcess
+from core.update_dialog import UpdateDialog
 
 _NAV_ICONS = {
     "启动控制": "home",
@@ -95,9 +96,20 @@ class MainWindow(QMainWindow):
         sv.addLayout(self.nav_layout)
         sv.addStretch(1)
 
+        foot = QHBoxLayout()
+        foot.setContentsMargins(0, 0, 0, 0)
+        foot.setSpacing(6)
         vl = QLabel(f"V{version.display_version()}")
         vl.setObjectName("VersionLabel")
-        sv.addWidget(vl)
+        foot.addWidget(vl)
+        foot.addStretch(1)
+        upd_btn = QPushButton("版本更新")
+        upd_btn.setObjectName("SideUpdateBtn")
+        upd_btn.setCursor(Qt.PointingHandCursor)
+        upd_btn.setToolTip("检查并下载启动器新版本")
+        upd_btn.clicked.connect(self._open_update)
+        foot.addWidget(upd_btn)
+        sv.addLayout(foot)
         outer.addWidget(side)
 
         # ---- 右侧内容 ----
@@ -150,6 +162,9 @@ class MainWindow(QMainWindow):
                     _, normal, checked = self._nav_icons[i]
                     if normal is not None and checked is not None:
                         w.setIcon(checked if on else normal)  # pyright: ignore[reportArgumentType]
+
+    def _open_update(self) -> None:
+        UpdateDialog(self, self.config).exec()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

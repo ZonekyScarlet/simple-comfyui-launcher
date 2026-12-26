@@ -189,6 +189,15 @@ QFrame#Sidebar { background: __SIDEBAR_BG__; border-right: 1px solid __SIDEBAR_B
 QLabel#ProductName { font-size: 14px; font-weight: 600; color: __SIDEBAR_TEXT__; }
 QLabel#CompanyName { font-size: 11px; color: __SIDEBAR_MUTED__; }
 QLabel#VersionLabel { font-size: 11px; color: __SIDEBAR_MUTED__; }
+QPushButton#SideUpdateBtn {
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+    font-size: 11px;
+    color: __SIDEBAR_MUTED__;
+}
+QPushButton#SideUpdateBtn:hover { color: __NAV_CHECKED_TEXT__; border: none; }
+QPushButton#SideUpdateBtn:disabled { color: __BTN_DISABLED_TEXT__; }
 QLabel#PageTitle { font-size: 18px; font-weight: 600; color: __TEXT__; }
 QLabel#PageSub { font-size: 12px; color: __MUTED__; }
 QLabel#H2 { font-size: 14px; font-weight: 600; color: __TEXT__; }

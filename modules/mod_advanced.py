@@ -1,14 +1,13 @@
-"""高级设置：启动预设、显卡/预览/端口、整合包路径、显存与精度（折叠）、更新检查。"""
+"""高级设置：启动预设、显卡/预览/端口、整合包路径、显存与精度（折叠）。"""
 from __future__ import annotations
 
 import os
 import re
-import tempfile
 import threading
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -36,7 +35,6 @@ from core.ui import card as _card
 from core.ui import h2 as _h2
 from core.ui import muted as _muted
 from core.ui import row_label as _row_label
-from version import __version__, display_version
 
 TITLE = "高级设置"
 ORDER = 6
@@ -124,6 +122,20 @@ def _set_combo_data(combo: QComboBox, value: str) -> None:
     idx = combo.findData(value)
     if idx >= 0:
         combo.setCurrentIndex(idx)
+
+
+class _NoWheelCombo(QComboBox):
+    """禁用滚轮切换选项：滚动页面时不会误改下拉选择。"""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+
+
+class _NoWheelSpin(QSpinBox):
+    """禁用滚轮改值：端口用 −/＋ 按钮或键盘输入调整。"""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
 
 
 def _match_preset(d: dict) -> str | None:
@@ -230,7 +242,7 @@ def register(app, panel) -> None:
         except Exception:
             pass
 
-    gpu_combo = QComboBox()
+    gpu_combo = _NoWheelCombo()
     gpu_combo.setMaximumWidth(420)
     gpu_combo.addItem("自动（推荐）", "auto")
     seen_idx: set[str] = set()
@@ -245,13 +257,13 @@ def register(app, panel) -> None:
         gpu_combo.addItem(f"显卡 {cur_gpu}（当前未检测到）", cur_gpu)
     gpu_combo.addItem("CPU（不使用显卡，速度较慢）", "cpu")
 
-    preview_combo = QComboBox()
+    preview_combo = _NoWheelCombo()
     preview_combo.setMaximumWidth(420)
     for key, label in runtime.PREVIEW_MODES:
         preview_combo.addItem(label, key)
 
     # 端口：无原生小箭头的数字框 + 「− / ＋」步进按钮（三套主题下都清晰可见）
-    port_spin = QSpinBox()
+    port_spin = _NoWheelSpin()
     port_spin.setRange(1024, 65535)
     port_spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
     port_spin.setFixedWidth(112)
@@ -331,17 +343,17 @@ def register(app, panel) -> None:
     cb.setVerticalSpacing(10)
     cb.setColumnStretch(2, 1)
 
-    vram_combo = QComboBox()
+    vram_combo = _NoWheelCombo()
     vram_combo.setMinimumWidth(200)
     vram_combo.setMaximumWidth(240)
     for key, label in runtime.VRAM_MODES:
         vram_combo.addItem(label, key)
-    cross_combo = QComboBox()
+    cross_combo = _NoWheelCombo()
     cross_combo.setMinimumWidth(200)
     cross_combo.setMaximumWidth(240)
     for key, label in runtime.CROSS_MODES:
         cross_combo.addItem(label, key)
-    prec_combo = QComboBox()
+    prec_combo = _NoWheelCombo()
     prec_combo.setMinimumWidth(200)
     prec_combo.setMaximumWidth(240)
     for key, label in runtime.PREC_MODES:
@@ -381,27 +393,6 @@ def register(app, panel) -> None:
     action_row.addWidget(reset_btn)
     action_row.addWidget(status_lbl, 1)
     bl.addLayout(action_row)
-
-    # ---------- 卡片五：更新检查 ----------
-    upd_card = _card()
-    uv = QVBoxLayout(upd_card)
-    uv.setContentsMargins(20, 16, 20, 16)
-    uv.setSpacing(10)
-    upd_row = QHBoxLayout()
-    upd_row.setSpacing(10)
-    upd_title = _h2("版本更新")
-    upd_row.addWidget(upd_title)
-    ver_lbl = QLabel(f"当前版本 V{display_version()}")
-    ver_lbl.setObjectName("Muted")
-    upd_row.addWidget(ver_lbl)
-    upd_row.addStretch(1)
-    upd_btn = QPushButton("检查更新")
-    upd_btn.setCursor(Qt.PointingHandCursor)
-    upd_row.addWidget(upd_btn)
-    uv.addLayout(upd_row)
-    upd_status = _muted("点击「检查更新」获取启动器最新版本。")
-    uv.addWidget(upd_status)
-    bl.addWidget(upd_card)
 
     bl.addStretch(1)
 
@@ -534,129 +525,6 @@ def register(app, panel) -> None:
         _update_prec_desc()
         _refresh_preset()
 
-    # ---------- 更新检查（后台线程 + QTimer 轮询，不在线程里碰 Qt 控件） ----------
-    upd_events: list[tuple[str, object, object]] = []
-    upd_state: dict[str, object] = {"busy": False, "result": None}
-
-    def _upd_check_worker() -> None:
-        try:
-            from core import updater as _updater  # 延迟导入，模块未就绪也不影响页面
-        except Exception:  # noqa: BLE001
-            upd_events.append(("check", {"error": "__missing__"}, None))
-            return
-        fn = getattr(_updater, "check_update", None)
-        if not callable(fn):
-            upd_events.append(("check", {"error": "__missing__"}, None))
-            return
-        try:
-            res = fn(cfg, __version__)
-            if not isinstance(res, dict):
-                res = {"available": False, "error": "更新接口返回数据格式异常"}
-        except Exception as e:  # noqa: BLE001
-            res = {"available": False, "error": str(e) or "未知错误"}
-        upd_events.append(("check", res, None))
-
-    def _upd_download_worker(url: str, sha256: str) -> None:
-        try:
-            from core import updater as _updater
-        except Exception:  # noqa: BLE001
-            upd_events.append(("download", "miss", None))
-            return
-        dl = getattr(_updater, "download_file", None)
-        ap = getattr(_updater, "apply_update", None)
-        if not callable(dl) or not callable(ap):
-            upd_events.append(("download", "miss", None))
-            return
-        dest_dir = tempfile.gettempdir()
-        try:
-            path = dl(url, dest_dir, sha256=sha256)
-        except TypeError:
-            try:
-                path = dl(url, dest_dir)
-            except Exception as e:  # noqa: BLE001
-                upd_events.append(("download", "err", str(e) or "未知错误"))
-                return
-        except Exception as e:  # noqa: BLE001
-            upd_events.append(("download", "err", str(e) or "未知错误"))
-            return
-        if not path:
-            upd_events.append(("download", "err", "未获取到下载文件"))
-            return
-        try:
-            applied = ap(path)
-        except Exception as e:  # noqa: BLE001
-            upd_events.append(("download", "err", f"应用更新失败：{e}"))
-            return
-        upd_events.append(("download", "ok", applied))
-
-    def _upd_reset_btn(text: str = "检查更新") -> None:
-        upd_state["busy"] = False
-        upd_btn.setText(text)
-        upd_btn.setEnabled(True)
-
-    def _upd_poll() -> None:
-        while upd_events:
-            kind, a, b = upd_events.pop(0)
-            if kind == "check":
-                res = a if isinstance(a, dict) else {}
-                err = str(res.get("error") or "").strip()
-                if err == "__missing__":
-                    upd_status.setText("更新模块未就绪")
-                    _upd_reset_btn()
-                elif err:
-                    upd_status.setText(f"检查失败：{err}")
-                    _upd_reset_btn()
-                elif res.get("available"):
-                    upd_state["result"] = res
-                    latest = str(res.get("latest") or "").strip()
-                    notes = str(res.get("notes") or "").strip()
-                    msg = f"发现新版本 {latest}" if latest else "发现新版本"
-                    if notes:
-                        msg += f"（{notes}）"
-                    upd_status.setText(msg)
-                    _upd_reset_btn("下载更新")
-                else:
-                    upd_state["result"] = None
-                    upd_status.setText("已是最新版本")
-                    _upd_reset_btn()
-            else:  # download
-                # 无论下载结果如何，都清空已发现的更新，让按钮回到「检查更新」语义
-                upd_state["result"] = None
-                if a == "miss":
-                    upd_status.setText("更新模块未就绪")
-                    _upd_reset_btn()
-                elif a == "err":
-                    upd_status.setText(f"下载失败：{b}")
-                    _upd_reset_btn("下载更新")
-                else:  # ok
-                    if b is None:
-                        upd_status.setText("开发模式不执行替换，正式 exe 下生效")
-                    else:
-                        upd_status.setText("更新已下载，重启启动器后生效")
-                    _upd_reset_btn()
-
-    def on_upd_click() -> None:
-        if upd_state["busy"]:
-            return
-        res = upd_state.get("result")
-        if isinstance(res, dict) and res.get("available"):
-            url = str(res.get("url") or "").strip()
-            if not url:
-                upd_status.setText("下载失败：更新地址为空")
-                return
-            upd_state["busy"] = True
-            upd_btn.setEnabled(False)
-            upd_btn.setText("正在下载…")
-            upd_status.setText("正在下载…")
-            sha = str(res.get("sha256") or "")
-            threading.Thread(target=_upd_download_worker, args=(url, sha), daemon=True).start()
-        else:
-            upd_state["busy"] = True
-            upd_btn.setEnabled(False)
-            upd_btn.setText("检查中…")
-            upd_status.setText("正在检查更新…")
-            threading.Thread(target=_upd_check_worker, daemon=True).start()
-
     # ---------- 信号连接 ----------
     for key, btn in preset_btns.items():
         btn.clicked.connect(lambda checked=False, k=key: apply_preset(k))
@@ -673,11 +541,6 @@ def register(app, panel) -> None:
     restore_btn.clicked.connect(restore_root)
     save_btn.clicked.connect(lambda: _save("已保存"))
     reset_btn.clicked.connect(restore_defaults)
-    upd_btn.clicked.connect(on_upd_click)
-
-    poll_timer = QTimer(panel)
-    poll_timer.timeout.connect(_upd_poll)
-    poll_timer.start(150)
 
     _sync_controls()
     _refresh_preset()

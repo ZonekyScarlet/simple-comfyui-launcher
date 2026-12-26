@@ -16,6 +16,7 @@ from pathlib import Path
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
 VIDEO_EXT = {".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v"}
+AUDIO_EXT = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma"}
 _BATCH = 200
 _MAX_META = 4000
 _META_VERSION = 2  # 升级元数据解析规则时递增，触发一次全量重新解析
@@ -385,6 +386,8 @@ def scan(cfg: dict, force: bool = False, progress=None) -> dict:
                         kind = "image"
                     elif ext in VIDEO_EXT:
                         kind = "video"
+                    elif ext in AUDIO_EXT:
+                        kind = "audio"
                     else:
                         continue
                     p = Path(dirpath) / fn
@@ -460,7 +463,7 @@ def _where(keyword: str, field: str, view: str = "all", kind: str = "all", tag: 
         parts.append("COALESCE(m.favorite, 0) = 1")
     elif view == "workflow":
         parts.append('(i.meta LIKE \'%"workflow": true%\' OR i.meta LIKE \'%"workflow":true%\')')
-    if kind in ("image", "video"):
+    if kind in ("image", "video", "audio"):
         parts.append("i.kind = ?")
         params.append(kind)
     if tag:
