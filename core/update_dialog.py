@@ -51,6 +51,12 @@ class UpdateDialog(QDialog):
 
         self._bg = Bg(self)
 
+    def preset_result(self, res: dict) -> None:
+        """启动自动检查发现新版本后预填结果，打开即显示并可直接下载。"""
+        if not isinstance(res, dict) or not res.get("available"):
+            return
+        self._after_check(dict(res))
+
     def _reset_btn(self, text: str = "检查更新") -> None:
         self._busy = False
         self.btn.setText(text)

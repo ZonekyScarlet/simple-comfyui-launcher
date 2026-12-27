@@ -217,10 +217,10 @@ def register(app, panel) -> None:
     grid.addWidget(path_box, 3, 0, 1, 3, Qt.AlignBottom)
     mid.addLayout(grid, 1)
 
-    # 右下状态卡
+    # 右下状态卡（普通卡片样式，随页面正常排布）
     float_card = QFrame()
-    float_card.setObjectName("StatusFloat")
-    float_card.setFixedWidth(286)
+    float_card.setObjectName("Card")
+    float_card.setMinimumWidth(260)
     float_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
     fv = QVBoxLayout(float_card)
     fv.setContentsMargins(20, 18, 20, 18)
@@ -263,12 +263,19 @@ def register(app, panel) -> None:
     hint.setObjectName("StatusAddr")
     hint.setWordWrap(True)
     fv.addWidget(hint)
+
+    log_btn = QPushButton("运行日志")
+    log_btn.setToolTip("在独立窗口查看 ComfyUI 运行日志")
+    log_btn.setCursor(Qt.PointingHandCursor)
+
+    def _open_log_dialog() -> None:
+        from core.log_dialog import LogDialog
+        LogDialog(panel, cfg).show()  # 非模态；parent 挂 panel，无需保引用
+
+    log_btn.clicked.connect(_open_log_dialog)
+    fv.addWidget(log_btn)
     fv.addStretch(1)
-    right_col = QVBoxLayout()
-    right_col.setContentsMargins(0, 0, 0, 0)
-    right_col.addStretch(1)
-    right_col.addWidget(float_card)
-    mid.addLayout(right_col)
+    mid.addWidget(float_card)
     lay.addLayout(mid, 1)
 
     # ---------- 底部：精简运行环境摘要 ----------

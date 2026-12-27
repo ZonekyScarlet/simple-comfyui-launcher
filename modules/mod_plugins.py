@@ -511,7 +511,7 @@ def register(app, panel) -> None:
             return
         url = _git_homepage(row.get("remote") or "")
         if not url:
-            QMessageBox.information(panel, "打开 Git 介绍页", f"插件「{row['name']}」未关联可访问的 Git 仓库地址。")
+            ui.info(panel, "打开 Git 介绍页", f"插件「{row['name']}」未关联可访问的 Git 仓库地址。")
             return
         QDesktopServices.openUrl(QUrl(url))
         _set_status(f"已在浏览器打开「{row['name']}」的 Git 介绍页")
@@ -867,13 +867,11 @@ def register(app, panel) -> None:
             )
             _set_status("已取消回退：插件存在未提交修改")
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "回退插件",
             f"确定把「{row['name']}」回退到更新前的版本（{str(commit)[:7]}）吗？\n\n"
             "操作前请先停止 ComfyUI；回退前会自动保存一份保护快照。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _set_busy(f"正在回退 {row['name']}…")
         path = Path(row["path"])
@@ -890,7 +888,7 @@ def register(app, panel) -> None:
         st["busy"] = False
         if res.get("rc") == 0:
             _set_status(f"{row['name']} 已回退到更新前的版本，{_restart_suffix()}")
-            QMessageBox.information(panel, "回退完成", f"「{row['name']}」已回退到更新前的版本，重启 ComfyUI 后生效。")
+            ui.info(panel, "回退完成", f"「{row['name']}」已回退到更新前的版本，重启 ComfyUI 后生效。")
         else:
             _set_status(f"{row['name']} 回退失败")
             QMessageBox.warning(panel, "回退失败", "回退失败，可能是本地仓库缺少该版本或存在冲突，请让助手协助处理。")
@@ -906,12 +904,10 @@ def register(app, panel) -> None:
         targets = [r for r in sel if (r["disabled"] if enable else not r["disabled"])]
         if not targets:
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, f"{action}插件",
             f"确定{action}选中的 {len(targets)} 个插件吗？\n{action}后需重启 ComfyUI 生效，确定吗？",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         failed = []
         for r in targets:
@@ -941,14 +937,12 @@ def register(app, panel) -> None:
         if not sel:
             return
         names = "、".join(r["name"] for r in sel[:3]) + ("等" if len(sel) > 3 else "")
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "卸载插件",
             f"确定要卸载选中的 {len(sel)} 个插件（{names}）吗？\n\n"
             "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
             "卸载后需重启 ComfyUI 生效。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         items = [(r["name"], r["path"]) for r in sel]
         _set_busy(f"正在卸载 {len(items)} 个插件…")
@@ -964,7 +958,7 @@ def register(app, panel) -> None:
         if failed:
             QMessageBox.warning(panel, "卸载失败", f"以下插件卸载失败：{'、'.join(failed)}\n请先停止 ComfyUI 后重试，或请助手协助处理。")
         else:
-            QMessageBox.information(
+            ui.info(
                 panel, "已卸载",
                 f"已卸载 {len(ok)} 个插件，重启 ComfyUI 后生效。\n如需恢复，可在整合包 _launcher\\trash 文件夹中找回。",
             )
@@ -998,7 +992,7 @@ def register(app, panel) -> None:
         except Exception:  # noqa: BLE001
             exists = False
         if exists:
-            QMessageBox.information(
+            ui.info(
                 panel, "插件已存在",
                 f"已存在名为「{name}」的插件目录，无需重复安装。\n如需重装，请先卸载旧版本或请助手协助处理。",
             )
@@ -1014,7 +1008,7 @@ def register(app, panel) -> None:
     def _after_install(name: str, res: dict) -> None:
         st["busy"] = False
         if res.get("ok"):
-            QMessageBox.information(
+            ui.info(
                 panel, "安装完成",
                 f"「{name}」安装完成，重启 ComfyUI 后生效。\n部分插件首次加载时还需要安装依赖，若启动报错请让助手协助处理。",
             )

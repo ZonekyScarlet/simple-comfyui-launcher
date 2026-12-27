@@ -1161,22 +1161,20 @@ def register(app, panel) -> None:
             return
         h = st["head"]
         if h.get("hash") and (h["hash"] == ref or h.get("short") == short):
-            QMessageBox.information(panel, "提示", "当前已经在这个版本上，无需切换。")
+            ui.info(panel, "提示", "当前已经在这个版本上，无需切换。")
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "切换版本",
             f"确定切换到 {label}（{short}）吗？\n\n"
             "切换后可能影响插件兼容性。\n"
             "操作前请先停止 ComfyUI；只影响内核源码，不动模型和工作流。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _run_checkout(ref, f"已切换到 {label}")
 
     def _on_switch_selected() -> None:
         if st["selected"] is None or st["selected"] >= table.rowCount():
-            QMessageBox.information(panel, "提示", "请先在提交历史中选中一条提交记录。")
+            ui.info(panel, "提示", "请先在提交历史中选中一条提交记录。")
             return
         c0 = table.item(st["selected"], 0)
         if c0 is None:
@@ -1207,23 +1205,21 @@ def register(app, panel) -> None:
             return
         cur = fe["installed"]
         if version == cur:
-            QMessageBox.information(panel, "提示", f"当前已经在前端版本 {version} 上，无需切换。")
+            ui.info(panel, "提示", f"当前已经在前端版本 {version} 上，无需切换。")
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "切换前端版本",
             f"确定把 ComfyUI 前端切换到 {version} 吗？\n\n"
             f"当前版本：{cur or '未知'}\n"
             "切换前请先停止 ComfyUI；只影响前端界面文件，不动模型、工作流和内核。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _start_pip("frontend", f"正在切换到前端 {version}", version,
                    lambda: _frontend_install(cfg, version, pip))
 
     def _on_fe_switch() -> None:
         if fe["selected"] is None or fe["selected"] >= fe_table.rowCount():
-            QMessageBox.information(panel, "提示", "请先在列表中选择一个前端版本。")
+            ui.info(panel, "提示", "请先在列表中选择一个前端版本。")
             return
         c0 = fe_table.item(fe["selected"], 0)
         if c0 is None:
@@ -1234,7 +1230,7 @@ def register(app, panel) -> None:
     def _on_fe_back_required() -> None:
         req = str(fe["required"] or "").strip()
         if not req:
-            QMessageBox.information(panel, "提示", "未能从内核 requirements 中读取配套前端版本。")
+            ui.info(panel, "提示", "未能从内核 requirements 中读取配套前端版本。")
             return
         _fe_install(req)
 
@@ -1260,7 +1256,7 @@ def register(app, panel) -> None:
         if to["busy"] or pip["busy"]:
             return
         if to["selected"] is None or not (0 <= to["selected"] < len(_TORCH_ROWS)):
-            QMessageBox.information(panel, "提示", "请先在列表中选择一个 PyTorch 环境。")
+            ui.info(panel, "提示", "请先在列表中选择一个 PyTorch 环境。")
             return
         tv, cv, xv = _TORCH_ROWS[to["selected"]]
         with_x = bool(to["with_x"]) and bool(xv)
@@ -1272,14 +1268,12 @@ def register(app, panel) -> None:
             extra.append("不同时安装 xformers")
         if force:
             extra.append("强制重装已安装的包")
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "安装 PyTorch 环境",
             f"确定为整合包安装以下环境吗？\n\nTorch {tv} / CUDA {cv}（{('，'.join(extra))}）\n\n"
             "将联网从 PyTorch 官方源下载并安装，体积约 2-3 GB，视网速需要几分钟。\n"
             "安装前请先停止 ComfyUI；安装过程中可在页面右上角点「强行终止」。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         target = f"{tv} / CUDA {cv}"
         _start_pip("torch", f"正在安装 Torch {tv} / CUDA {cv}", target,
@@ -1457,7 +1451,7 @@ def register(app, panel) -> None:
             if _alive():
                 prog.setText(msg.replace("\n", "  "))
             if res.get("ok"):
-                QMessageBox.information(panel, "回滚完成", msg)
+                ui.info(panel, "回滚完成", msg)
             else:
                 QMessageBox.warning(panel, "回滚结果", msg)
             _load_info(notice="已回滚到所选快照" if res.get("ok") else "回滚未全部成功，请让助手处理")
@@ -1468,19 +1462,17 @@ def register(app, panel) -> None:
                 return
             r = snap_table.currentRow()
             if r < 0:
-                QMessageBox.information(dlg, "提示", "请先选中一份快照。")
+                ui.info(dlg, "提示", "请先选中一份快照。")
                 return
             c0 = snap_table.item(r, 0)
             sid = str(c0.data(Qt.UserRole) or "") if c0 is not None else ""
             if not sid:
                 return
-            ans = QMessageBox.question(
+            if not ui.confirm(
                 dlg, "一键回滚",
                 "确定把内核与插件恢复到该快照的状态吗？\n\n"
                 "回滚前会自动再保存一份保护快照；操作前请先停止 ComfyUI。",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if ans != QMessageBox.Yes:
+            ):
                 return
             snap["busy"] = True
             snap["cancel"] = False
@@ -1543,19 +1535,17 @@ def register(app, panel) -> None:
         if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
             return
         if st["branch"] == "HEAD":
-            QMessageBox.information(
+            ui.info(
                 panel, "提示",
                 "当前处于单独提交状态，无法直接拉取。\n请先点击「回到最新」切回分支，再拉取最新代码。",
             )
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "拉取最新",
             "确定拉取最新代码吗？\n\n"
             "将把 ComfyUI 内核更新到当前分支的远程最新版本（仅快进合并，遇到冲突会停止，不会破坏现有文件）。\n"
             "操作前请先停止 ComfyUI。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         st["busy"] = True
         _set_status("正在拉取最新代码…")
@@ -1585,20 +1575,18 @@ def register(app, panel) -> None:
             return
         name = branch_combo.currentData()
         if not name:
-            QMessageBox.information(panel, "提示", "没有可切换的分支，请先点「检查更新」同步远程分支。")
+            ui.info(panel, "提示", "没有可切换的分支，请先点「检查更新」同步远程分支。")
             return
         name = str(name)
         if name == st["branch"]:
-            QMessageBox.information(panel, "提示", f"当前已经在分支「{name}」上，无需切换。")
+            ui.info(panel, "提示", f"当前已经在分支「{name}」上，无需切换。")
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "切换分支",
             f"确定切换到分支「{name}」吗？\n\n"
             "切换前请先停止 ComfyUI；如果当前有未保存的修改，切换可能会失败。\n"
             "只影响 ComfyUI 内核源码，不会改动你的模型和工作流。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _run_checkout(name, f"已切换到分支 {name}")
 
@@ -1618,22 +1606,20 @@ def register(app, panel) -> None:
             return
         b = _latest_branch()
         if not b:
-            QMessageBox.information(panel, "提示", "没有找到可用的分支，请先点「检查更新」同步远程分支。")
+            ui.info(panel, "提示", "没有找到可用的分支，请先点「检查更新」同步远程分支。")
             return
         if b == st["branch"]:
-            QMessageBox.information(
+            ui.info(
                 panel, "提示",
                 f"当前已经在分支「{b}」上；如需更新到远程最新，请点击「拉取最新」。",
             )
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "回到最新",
             f"确定切回分支「{b}」吗？\n\n"
             "将回到该分支的最新提交；如需远程最新代码，切回后再点「拉取最新」。\n"
             "操作前请先停止 ComfyUI。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _run_checkout(b, f"已回到分支 {b}")
 
@@ -1642,17 +1628,15 @@ def register(app, panel) -> None:
             return
         prev = st["prev"]
         if not prev:
-            QMessageBox.information(
+            ui.info(
                 panel, "提示",
                 "还没有可以返回的版本记录。\n切换分支或版本后，这里可以一键回到切换前的位置。",
             )
             return
-        ans = QMessageBox.question(
+        if not ui.confirm(
             panel, "返回切换前版本",
             f"确定回到切换前的版本（{prev}）吗？\n\n操作前请先停止 ComfyUI。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        ):
             return
         _run_checkout(prev, f"已返回切换前版本 {prev}")
 

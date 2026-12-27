@@ -60,9 +60,22 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# 启动画面：onefile 解压期间（bootloader 阶段）就显示，双击后立即有反馈
+splash = Splash(
+    os.path.join(ROOT, "assets", "splash.png"),
+    binaries=a.binaries,
+    datas=a.datas,
+    text_pos=None,
+    text_size=12,
+    minify=True,
+    always_on_top=False,
+)
+
 exe = EXE(
     pyz,
     a.scripts,
+    splash,
+    splash.binaries,
     a.binaries,
     a.datas,
     [],

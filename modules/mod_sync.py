@@ -298,8 +298,7 @@ def register(app, panel) -> None:
         text = ("确定把当前环境对齐到发布快照吗？\n\n" + "\n".join(lines) +
                 "\n\n以仓库 sync 分支快照为准；只对齐内核与 git 插件，不会改动你的模型、工作流和额外安装的插件。\n"
                 "同步完成后需重启 ComfyUI 生效。")
-        ans = QMessageBox.question(panel, "同步环境", text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if ans != QMessageBox.Yes:
+        if not ui.confirm(panel, "同步环境", text):
             return
         st["busy_sync"] = True
         sync_status.setText("正在同步环境，请稍候…")

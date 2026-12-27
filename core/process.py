@@ -15,6 +15,17 @@ from core import diag, healthcheck, runtime
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
+def _decode_line(raw: bytes) -> str:
+    """日志行解码：子进程可能输出 utf-8 或本地 GBK。"""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            return raw.decode("gbk")
+        except UnicodeDecodeError:
+            return raw.decode("utf-8", errors="replace")
+
+
 class _JobBasicLimitInfo(ctypes.Structure):
     _fields_ = [
         ("PerProcessUserTimeLimit", ctypes.c_int64),
@@ -197,10 +208,8 @@ class ComfyProcess:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                text=False,
+                bufsize=0,
                 creationflags=CREATE_NO_WINDOW,
             )
         except Exception as e:  # noqa: BLE001
@@ -223,11 +232,12 @@ class ComfyProcess:
         except Exception:
             f = None
         try:
-            for line in proc.stdout:
-                self.tail.append(line.rstrip("\n"))
+            for raw in proc.stdout:
+                text = _decode_line(raw.rstrip(b"\r\n"))
+                self.tail.append(text)
                 if f:
                     try:
-                        f.write(line)
+                        f.write(text + "\n")
                         f.flush()
                     except Exception:
                         pass

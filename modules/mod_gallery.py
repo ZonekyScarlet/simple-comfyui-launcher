@@ -45,6 +45,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -1148,6 +1151,52 @@ class _VideoCompareDialog(QDialog):
         super().closeEvent(event)
 
 
+class _GridDelegate(QStyledItemDelegate):
+    """图库网格委托：选中/悬停背景完全自绘，避免系统样式把选中色画进图标区域。
+
+    Windows 原样式的 IconMode 会在选中时于图标矩形上叠加高亮底色，表现为
+    缩略图「只显示一半/被色块遮盖」；这里禁用系统选中绘制，改为底部圆角条
+    + 文字变色，图标始终完整显示。
+    """
+
+    def __init__(self, parent, pal: dict):
+        super().__init__(parent)
+        self._pal = pal
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        selected = bool(opt.state & QStyle.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        # 圆角选中框（自绘，不调用系统 PE_PanelItemViewItem）
+        if selected:
+            painter.setPen(QColor(self._pal.get("primary", "#00b783")))
+            painter.setBrush(QColor(self._pal.get("nav_checked_bg", "#12271f")))
+            painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 8, 8)
+        elif opt.state & QStyle.State_MouseOver:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 12))
+            painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 8, 8)
+        # 画图标：完整绘制，不做选中态裁切
+        icon_rect = opt.rect.adjusted(
+            (opt.rect.width() - opt.decorationSize.width()) // 2, 0,
+            -(opt.rect.width() - opt.decorationSize.width()) // 2, 0,
+        ).adjusted(0, 4, 0, 4)
+        icon_rect.setHeight(opt.decorationSize.height())
+        if not opt.icon.isNull():
+            opt.icon.paint(painter, icon_rect, Qt.AlignCenter)
+        # 画文字（最多两行：名称 + 尺寸/类型）
+        text_rect = opt.rect.adjusted(2, opt.decorationSize.height() + 8, -2, -2)
+        painter.setPen(QColor(self._pal.get("primary", "#00b783") if selected else self._pal.get("text", "#e6e6e6")))
+        painter.drawText(text_rect, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, opt.text)
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        # 与 gridSize(182, 204) 对齐
+        return QSize(174, 196)
+
+
 class _GalleryPage:
     def __init__(self, app, panel):
         self.app = app
@@ -1203,10 +1252,10 @@ class _GalleryPage:
         lay.addLayout(head)
 
         body = QHBoxLayout()
-        side = ui.card()
+        side = QWidget()
         side.setFixedWidth(205)
         sv = QVBoxLayout(side)
-        sv.setContentsMargins(10, 12, 10, 12)
+        sv.setContentsMargins(4, 0, 4, 0)
         sv.setSpacing(6)
         self.side_list = QListWidget()
         self.side_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1250,6 +1299,7 @@ class _GalleryPage:
         self.list.setIconSize(QSize(150, 150))
         self.list.setGridSize(QSize(182, 204))
         self.list.setSpacing(8)
+        self.list.setItemDelegate(_GridDelegate(self.list, pal))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.setStyleSheet(
             f"QListWidget {{ background: {pal['input_bg']}; color: {pal['text']};"
@@ -1363,10 +1413,10 @@ class _GalleryPage:
         norm = os.path.normpath(chosen)
         for builtin in (gallery_index.output_dir(self.cfg), gallery_index.input_dir(self.cfg)):
             if os.path.normcase(os.path.normpath(str(builtin))) == os.path.normcase(norm):
-                QMessageBox.information(self.panel, "提示", "该目录已是内置的输出/输入目录，无需重复添加。")
+                ui.info(self.panel, "提示", "该目录已是内置的输出/输入目录，无需重复添加。")
                 return
         if not gallery_index.add_custom_dir(self.cfg, norm):
-            QMessageBox.information(self.panel, "提示", "该目录已在自定义目录中，或目录不存在。")
+            ui.info(self.panel, "提示", "该目录已在自定义目录中，或目录不存在。")
             return
         try:
             config.save_config(self.cfg)
@@ -1408,12 +1458,10 @@ class _GalleryPage:
         menu.exec(self.side_list.viewport().mapToGlobal(pos))
 
     def _confirm_remove_custom_dir(self, path: str) -> None:
-        ans = QMessageBox.question(
+        if ui.confirm(
             self.panel, "移除自定义目录",
             f"从图库移除该目录的索引吗？（不会删除磁盘上的图片）\n\n{path}",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans == QMessageBox.Yes:
+        ):
             self._remove_custom_dir(path)
 
     # ---------------- 分批加载 ----------------
@@ -1785,7 +1833,7 @@ class _GalleryPage:
         elif ka == "image" and kb == "image":
             dlg = _CompareDialog(self.panel, a, b, self.pal)
         else:
-            QMessageBox.information(self.panel, "无法对比", "只能对比同类型文件：图片与图片，或视频与视频。")
+            ui.info(self.panel, "无法对比", "只能对比同类型文件：图片与图片，或视频与视频。")
             return
         self._cmp = dlg
         dlg.destroyed.connect(lambda *_: setattr(self, "_cmp", None))
@@ -1893,10 +1941,7 @@ class _GalleryPage:
             msg = f"确定将选中的 {len(todo)} 个文件移至系统回收站吗？\n\n{names}"
         else:
             msg = f"确定将以下文件移至系统回收站吗？\n\n{todo[0]}"
-        ans = QMessageBox.question(
-            self.panel, "移至回收站", msg, QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-        )
-        if ans != QMessageBox.Yes:
+        if not ui.confirm(self.panel, "移至回收站", msg):
             return False
         done = move_paths_to_recycle_bin(todo)
         if done:

@@ -1,26 +1,19 @@
-"""高级设置：启动预设、显卡/预览/端口、整合包路径、显存与精度（折叠）。"""
+"""高级设置：启动预设、显卡/预览/端口、显存与精度（折叠）。"""
 from __future__ import annotations
 
 import os
-import re
 import threading
-from collections import deque
-from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
-    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -28,8 +21,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, hardware, plugin, runtime
 from core import config as config_mod
+from core import hardware, plugin, runtime
 from core.bg import Bg
 from core.ui import card as _card
 from core.ui import h2 as _h2
@@ -38,13 +31,6 @@ from core.ui import row_label as _row_label
 
 TITLE = "高级设置"
 ORDER = 6
-
-_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
-
-
-def strip_ansi(text: str) -> str:
-    """去掉终端颜色/控制转义序列，避免 Qt 纯文本框显示成方框乱码。"""
-    return _ANSI_RE.sub("", text).replace("\r", "").replace("\x1b", "").replace("\x07", "")
 
 DEFAULT_COMFY_ROOT = r"D:\ComfyUI-XS-3.0"
 
@@ -302,28 +288,6 @@ def register(app, panel) -> None:
     dv.addLayout(grid)
     bl.addWidget(dev_card)
 
-    # ---------- 卡片三：整合包路径 ----------
-    path_card = _card()
-    pth = QVBoxLayout(path_card)
-    pth.setContentsMargins(20, 16, 20, 16)
-    pth.setSpacing(10)
-    pth.addWidget(_h2("整合包路径"))
-    path_row = QHBoxLayout()
-    path_row.setSpacing(8)
-    path_edit = QLineEdit()
-    path_edit.setReadOnly(True)
-    path_edit.setText(str(d.get("comfyui_root", DEFAULT_COMFY_ROOT) or DEFAULT_COMFY_ROOT))
-    path_row.addWidget(path_edit, 1)
-    choose_btn = QPushButton("选择目录…")
-    choose_btn.setCursor(Qt.PointingHandCursor)
-    restore_btn = QPushButton("恢复默认路径")
-    restore_btn.setCursor(Qt.PointingHandCursor)
-    path_row.addWidget(choose_btn, 0)
-    path_row.addWidget(restore_btn, 0)
-    pth.addLayout(path_row)
-    pth.addWidget(_muted(f"默认路径：{DEFAULT_COMFY_ROOT}。修改后下次启动生效，仅记录路径，不会移动或删除任何文件。"))
-    bl.addWidget(path_card)
-
     # ---------- 卡片四：显存与精度（可折叠，默认收起） ----------
     col_card = _card()
     cv = QVBoxLayout(col_card)
@@ -445,7 +409,6 @@ def register(app, panel) -> None:
         for w in combos:
             w.blockSignals(False)
         port_spin.blockSignals(False)
-        path_edit.setText(str(d.get("comfyui_root", DEFAULT_COMFY_ROOT) or DEFAULT_COMFY_ROOT))
         _update_vram_desc()
         _update_cross_desc()
         _update_prec_desc()
@@ -475,24 +438,6 @@ def register(app, panel) -> None:
         _sync_controls()
         _refresh_preset()
         _save("已恢复默认设置并保存")
-
-    def choose_dir() -> None:
-        cur = str(d.get("comfyui_root", "") or "")
-        start = cur if os.path.isdir(cur) else ""
-        chosen = QFileDialog.getExistingDirectory(panel, "选择 ComfyUI 整合包目录", start)
-        if chosen:
-            resolved = runtime.resolve_bundle_root(chosen, str(d.get("python_exe", "") or ""))
-            d["comfyui_root"] = os.path.normpath(resolved)
-            path_edit.setText(str(d["comfyui_root"]))
-            if os.path.normpath(resolved).lower() != os.path.normpath(chosen).lower():
-                QMessageBox.information(
-                    panel, "已自动定位整合包根目录",
-                    f"所选目录不是整合包根目录，已自动调整为：\n{d['comfyui_root']}",
-                )
-
-    def restore_root() -> None:
-        d["comfyui_root"] = DEFAULT_COMFY_ROOT
-        path_edit.setText(DEFAULT_COMFY_ROOT)
 
     def toggle_collapse(checked: bool) -> None:
         col_body.setVisible(bool(checked))
@@ -537,8 +482,6 @@ def register(app, panel) -> None:
     cross_combo.currentIndexChanged.connect(on_cross_changed)
     prec_combo.currentIndexChanged.connect(on_prec_changed)
     col_header.toggled.connect(toggle_collapse)
-    choose_btn.clicked.connect(choose_dir)
-    restore_btn.clicked.connect(restore_root)
     save_btn.clicked.connect(lambda: _save("已保存"))
     reset_btn.clicked.connect(restore_defaults)
 
@@ -592,54 +535,8 @@ def register(app, panel) -> None:
 
     plugin.on_first_show(panel, lambda: threading.Thread(target=_detect_torch_env, daemon=True).start())
 
-    # ======================= 第 2 期：运行日志 / 导入旧整合包 / 体检与显示项（靠下、默认收起） =======================
-    adv_pal = branding.palette_for(branding.theme_key(cfg))
-    log_bg = Bg(panel)
+    # ======================= 第 2 期：导入旧整合包 / 体检与显示项（靠下、默认收起） =======================
     bundle_bg = Bg(panel)
-
-    # ---------- A7：运行日志（折叠，默认收起） ----------
-    log_card = _card()
-    log_v = QVBoxLayout(log_card)
-    log_v.setContentsMargins(20, 14, 20, 14)
-    log_v.setSpacing(8)
-    log_header = QPushButton("▸  运行日志（默认收起）")
-    log_header.setObjectName("CollapseHeader")
-    log_header.setCheckable(True)
-    log_header.setCursor(Qt.PointingHandCursor)
-    log_v.addWidget(log_header)
-
-    log_body = QWidget()
-    log_b = QVBoxLayout(log_body)
-    log_b.setContentsMargins(0, 6, 0, 2)
-    log_b.setSpacing(8)
-    log_tools = QHBoxLayout()
-    log_tools.setSpacing(8)
-    log_filter = QLineEdit()
-    log_filter.setPlaceholderText("按关键字过滤（留空显示全部）")
-    log_filter.setMaximumWidth(280)
-    log_refresh = QPushButton("刷新")
-    log_copy = QPushButton("复制")
-    log_open = QPushButton("打开日志目录")
-    for b in (log_refresh, log_copy, log_open):
-        b.setCursor(Qt.PointingHandCursor)
-        log_tools.addWidget(b)
-    log_tools.addWidget(log_filter, 1)
-    log_b.addLayout(log_tools)
-
-    log_view = QPlainTextEdit()
-    log_view.setReadOnly(True)
-    log_view.setLineWrapMode(QPlainTextEdit.NoWrap)
-    log_view.setMinimumHeight(220)
-    log_view.setStyleSheet(
-        f"QPlainTextEdit {{ background: {adv_pal['input_bg']}; color: {adv_pal['input_text']}; "
-        f"border: 1px solid {adv_pal['card_border']}; border-radius: 6px; padding: 8px; }}"
-    )
-    log_b.addWidget(log_view, 1)
-    log_status = _muted("展开后自动读取最近的运行日志。")
-    log_b.addWidget(log_status)
-    log_body.setVisible(False)
-    log_v.addWidget(log_body)
-    bl.addWidget(log_card)
 
     # ---------- B7：导入旧整合包（折叠，默认收起） ----------
     bundle_card = _card()
@@ -683,103 +580,12 @@ def register(app, panel) -> None:
     bl.addLayout(maint_row)
 
     # ======================= 新增逻辑 =======================
-    log_state: dict[str, object] = {"lines": [], "path": "", "dir": ""}
     bundle_state: dict[str, object] = {"result": {}}
     prev_paths = {"comfyui_root": "", "python_exe": ""}
     prev_cfg = d.get("bundle_previous")
     if isinstance(prev_cfg, dict):
         prev_paths["comfyui_root"] = str(prev_cfg.get("comfyui_root") or "")
         prev_paths["python_exe"] = str(prev_cfg.get("python_exe") or "")
-
-    def _log_lines_limit() -> int:
-        lv_cfg = d.get("log_viewer")
-        if not isinstance(lv_cfg, dict):
-            return 200
-        try:
-            return max(20, min(2000, int(lv_cfg.get("lines", 200))))
-        except (TypeError, ValueError):
-            return 200
-
-    def _log_worker() -> dict:
-        root = Path(str(d.get("comfyui_root", "") or ""))
-        log_dir = root / "_launcher" / "logs"
-        limit = _log_lines_limit()
-        proc_path = getattr(getattr(app, "proc", None), "log_path", None)
-        path = Path(str(proc_path)) if proc_path else None
-        if path is None or not path.is_file():
-            try:
-                cands = sorted(
-                    (p for p in log_dir.glob("comfy_*.log") if p.is_file()),
-                    key=lambda p: p.stat().st_mtime, reverse=True,
-                )
-                path = cands[0] if cands else None
-            except OSError:
-                path = None
-        lines: list[str] = []
-        err = ""
-        if path is None:
-            err = "尚未生成运行日志：启动一次 ComfyUI 后即可在这里查看，日志目录为 " + str(log_dir)
-        else:
-            try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    lines = [strip_ansi(ln.rstrip("\r\n")) for ln in deque(f, maxlen=limit)]
-            except OSError as e:
-                err = f"日志读取失败：{e}"
-        return {"path": str(path) if path else "", "dir": str(log_dir), "lines": lines, "error": err}
-
-    def _visible_log_text() -> str:
-        kw = log_filter.text().strip()
-        lines = log_state["lines"]
-        if not isinstance(lines, list):
-            return ""
-        return "\n".join(ln for ln in lines if not kw or kw.lower() in str(ln).lower())
-
-    def _render_log(err: str = "") -> None:
-        lines = log_state["lines"] if isinstance(log_state["lines"], list) else []
-        kw = log_filter.text().strip()
-        shown = [ln for ln in lines if not kw or kw.lower() in str(ln).lower()]
-        log_view.setPlainText("\n".join(str(ln) for ln in shown))
-        if err:
-            log_status.setText(err)
-        elif not lines:
-            log_status.setText("日志为空，或尚未启动过 ComfyUI。")
-        else:
-            suffix = f"（关键字：{kw}）" if kw else ""
-            log_status.setText(
-                f"共读取 {len(lines)} 行，显示 {len(shown)} 行{suffix}　来源：{log_state['path'] or log_state['dir']}"
-            )
-
-    def _after_log(res: dict) -> None:
-        data = res if isinstance(res, dict) else {}
-        log_state["lines"] = list(data.get("lines") or [])
-        log_state["path"] = str(data.get("path") or "")
-        log_state["dir"] = str(data.get("dir") or "")
-        _render_log(str(data.get("error") or ""))
-
-    def _load_log() -> None:
-        log_status.setText("正在读取日志…")
-        log_bg.run(_log_worker, _after_log, lambda e: _after_log({"error": f"日志读取失败：{e}"}))
-
-    def _toggle_log(checked: bool) -> None:
-        log_body.setVisible(bool(checked))
-        log_header.setText(("▾  " if checked else "▸  ") + "运行日志（默认收起）")
-        if checked and not log_state["lines"]:
-            _load_log()
-
-    def _copy_log() -> None:
-        text = _visible_log_text()
-        if not text:
-            _set_status("日志为空，没有可复制的内容")
-            return
-        QApplication.clipboard().setText(text)
-        _set_status("已复制当前显示的日志内容")
-
-    def _open_log_dir() -> None:
-        p = Path(str(log_state["dir"] or ""))
-        if not p.is_dir():
-            QMessageBox.information(panel, "提示", "日志目录还不存在，启动一次 ComfyUI 后会自动生成。")
-            return
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
     def _toggle_bundle(checked: bool) -> None:
         bundle_body.setVisible(bool(checked))
@@ -829,7 +635,6 @@ def register(app, panel) -> None:
         d["comfyui_root"] = str(r.get("comfyui_root") or "")
         d["python_exe"] = str(r.get("python_exe") or "")
         _save("已接管旧整合包路径并保存")
-        path_edit.setText(str(d["comfyui_root"]))
         bundle_info.setText(f"已接管：{d['comfyui_root']}　仅修改路径配置，重启 ComfyUI 后生效；可点「切回上一套」恢复。")
         _sync_back_btn()
 
@@ -843,7 +648,6 @@ def register(app, panel) -> None:
         prev_paths.update(cur)
         d["bundle_previous"] = dict(prev_paths)
         _save("已切回上一套路径并保存")
-        path_edit.setText(str(d["comfyui_root"]))
         bundle_info.setText(f"已切回上一套：{d['comfyui_root']}　重启 ComfyUI 后生效。")
 
     def _open_wizard() -> None:
@@ -854,11 +658,6 @@ def register(app, panel) -> None:
             _set_status(f"体检向导打开失败：{e}")
 
     # ---------- 新增信号连接 ----------
-    log_header.toggled.connect(_toggle_log)
-    log_filter.textChanged.connect(lambda _text: _render_log())
-    log_refresh.clicked.connect(_load_log)
-    log_copy.clicked.connect(_copy_log)
-    log_open.clicked.connect(_open_log_dir)
     bundle_header.toggled.connect(_toggle_bundle)
     bundle_choose.clicked.connect(_choose_bundle)
     bundle_take.clicked.connect(_takeover)
