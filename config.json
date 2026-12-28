@@ -28,13 +28,31 @@
       "modelscope": "https://www.modelscope.cn",
       "github_proxy": "https://gh-proxy.com/"
     },
-    "snapshots": {"dir": "_launcher/snapshots", "keep": 20},
-    "healthcheck": {"enabled": true},
-    "wizard": {"done": false},
-    "log_viewer": {"lines": 200},
-    "accel": {"enabled": {}, "wheel_manifest": ""},
-    "gallery": {"db": "_launcher/gallery.sqlite3"},
-    "models": {"connections": 4}
+    "snapshots": {
+      "dir": "_launcher/snapshots",
+      "keep": 20
+    },
+    "healthcheck": {
+      "enabled": true
+    },
+    "wizard": {
+      "done": false
+    },
+    "log_viewer": {
+      "lines": 200
+    },
+    "accel": {
+      "enabled": {},
+      "wheel_manifest": ""
+    },
+    "gallery": {
+      "db": "_launcher/gallery.sqlite3"
+    },
+    "models": {
+      "connections": 4
+    },
+    "env": "nvidia",
+    "envs": {}
   },
   "update": {
     "feed_url": "https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",

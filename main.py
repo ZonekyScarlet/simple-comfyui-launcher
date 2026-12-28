@@ -6,15 +6,23 @@ import sys
 
 
 def _cleanup_update_bak() -> None:
-    """清理自更新残留的「自身.exe.bak」（上次删除时被杀软扫描锁定等原因留下）。"""
+    """清理自更新残留的「*.exe.bak」（上次删除时被杀软扫描锁定等原因留下）。
+
+    旧版本 exe 改名后的 .bak 名字带版本号（如 启动器-1.0.0.exe.bak），
+    所以不能只删「当前 exe 名 + .bak」，要扫同目录所有 .exe.bak。
+    """
     try:
         if not getattr(sys, "frozen", False):
             return
         from pathlib import Path
 
-        bak = Path(sys.executable).with_name(Path(sys.executable).name + ".bak")
-        if bak.is_file():
-            bak.unlink()
+        exe_dir = Path(sys.executable).parent
+        for bak in exe_dir.glob("*.exe.bak"):
+            try:
+                if bak.is_file():
+                    bak.unlink()
+            except OSError:
+                pass
     except Exception:
         pass
 

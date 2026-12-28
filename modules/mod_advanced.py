@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QComboBox,
@@ -22,10 +22,12 @@ from PySide6.QtWidgets import (
 )
 
 from core import config as config_mod
-from core import hardware, plugin, runtime
+from core import envs, hardware, plugin, runtime
 from core.bg import Bg
 from core.ui import card as _card
+from core.ui import confirm as _confirm
 from core.ui import h2 as _h2
+from core.ui import info as _info
 from core.ui import muted as _muted
 from core.ui import row_label as _row_label
 
@@ -272,19 +274,101 @@ def register(app, panel) -> None:
     pbl.addWidget(step_up)
     pbl.addStretch(1)
 
-    grid.addWidget(_row_label("显卡选择"), 0, 0)
-    grid.addWidget(gpu_combo, 0, 1, Qt.AlignLeft)
+    # ---------- 运行环境（NVIDIA / AMD / Intel） ----------
+    env_combo = _NoWheelCombo()
+    env_combo.setMaximumWidth(420)
+    for key, label in envs.ENV_LABELS.items():
+        env_combo.addItem(label, key)
+    _set_combo_data(env_combo, envs.current_env(cfg))
+    env_status = _muted("")
+
+    def _refresh_env_status() -> None:
+        env = str(env_combo.currentData() or "nvidia")
+        if env == "nvidia":
+            env_status.setText("当前使用整合包自带的 NVIDIA 环境；切换后需重启启动器生效。")
+            return
+        ok_env = envs.env_exists(cfg, env)
+        if ok_env:
+            st = envs.torch_state(cfg, env)
+            ver = st.get("version") or "未检测到"
+            env_status.setText(f"该环境已存在（PyTorch {ver}）；切换后需重启启动器生效。")
+        else:
+            env_status.setText("该环境尚未创建，切换时会自动下载并安装（需要联网，耗时较长）。")
+
+    env_state: dict = {"busy": False, "holder": {}}
+    env_bg = Bg(panel)
+
+    def _poll_env_progress() -> None:
+        if not env_state["busy"]:
+            return
+        last = str(env_state.get("holder", {}).get("last") or "").strip()
+        if last:
+            env_status.setText(last[:120])
+
+    env_poll = QTimer(panel)
+    env_poll.timeout.connect(_poll_env_progress)
+    env_poll.start(300)
+
+    def _on_env_changed(_idx: int = 0) -> None:
+        env = str(env_combo.currentData() or "nvidia")
+        if env == envs.current_env(cfg):
+            _refresh_env_status()
+            return
+        if env_state["busy"]:
+            return
+        warn = envs.ENV_WARNINGS.get(env, "")
+        if warn and not _confirm(panel, "切换运行环境", warn, default_yes=False):
+            _set_combo_data(env_combo, envs.current_env(cfg))
+            _refresh_env_status()
+            return
+        if env != "nvidia" and not envs.env_exists(cfg, env):
+            _info(panel, "准备安装", "即将在整合包根目录下创建独立环境并下载对应 PyTorch，"
+                                    "下载支持断点续传，中断后重试会接着已下载的部分继续。")
+            env_state["busy"] = True
+            env_state["holder"] = {}
+            env_combo.setEnabled(False)
+            env_status.setText(f"正在创建「{envs.ENV_LABELS.get(env, env)}」环境并下载 PyTorch…")
+            _set_status("环境安装中，请稍候…")
+
+            def _done(res) -> None:
+                env_state["busy"] = False
+                env_combo.setEnabled(True)
+                data = res if isinstance(res, dict) else {"ok": False, "error": str(res)}
+                if not data.get("ok"):
+                    _set_combo_data(env_combo, envs.current_env(cfg))
+                    _refresh_env_status()
+                    _set_status(f"环境安装失败：{data.get('error') or '未知错误'}")
+                    _info(panel, "安装失败", f"「{envs.ENV_LABELS.get(env, env)}」环境安装失败：\n"
+                                            f"{data.get('error') or '未知错误'}\n\n"
+                                            "已下载的部分会保留，重新切换本环境即可从断点继续。")
+                    return
+                envs.set_active_env(cfg, env)
+                _save(f"已切换到「{envs.ENV_LABELS.get(env, env)}」，重启启动器后生效")
+                _refresh_env_status()
+
+            env_bg.run(lambda: envs.create_env(cfg, env, env_state["holder"]), _done, _done)
+            return
+        envs.set_active_env(cfg, env)
+        _save(f"已切换到「{envs.ENV_LABELS.get(env, env)}」，重启启动器后生效")
+        _refresh_env_status()
+
+    grid.addWidget(_row_label("运行环境"), 0, 0)
+    grid.addWidget(env_combo, 0, 1, Qt.AlignLeft)
+    grid.addWidget(env_status, 1, 0, 1, 2)
+
+    grid.addWidget(_row_label("显卡选择"), 2, 0)
+    grid.addWidget(gpu_combo, 2, 1, Qt.AlignLeft)
     grid.addWidget(
         _muted("选择「CPU」将以纯 CPU 模式启动（速度很慢，仅建议排查问题时使用）；"
                "多显卡电脑会记录所选显卡编号，单显卡保持「自动」即可。"),
-        1, 0, 1, 2,
+        3, 0, 1, 2,
     )
-    grid.addWidget(_row_label("采样预览"), 2, 0)
-    grid.addWidget(preview_combo, 2, 1, Qt.AlignLeft)
-    grid.addWidget(_muted("自动即可；觉得占资源或拖慢生成时可以关闭，快速模式使用 TAESD 小图预览。"), 3, 0, 1, 2)
-    grid.addWidget(_row_label("服务端口"), 4, 0)
-    grid.addWidget(port_box, 4, 1, Qt.AlignLeft)
-    grid.addWidget(_muted("默认 8188，不会自动改端口；若被占用会弹窗提醒，请手动调整后点「保存设置」。"), 5, 0, 1, 2)
+    grid.addWidget(_row_label("采样预览"), 4, 0)
+    grid.addWidget(preview_combo, 4, 1, Qt.AlignLeft)
+    grid.addWidget(_muted("自动即可；觉得占资源或拖慢生成时可以关闭，快速模式使用 TAESD 小图预览。"), 5, 0, 1, 2)
+    grid.addWidget(_row_label("服务端口"), 6, 0)
+    grid.addWidget(port_box, 6, 1, Qt.AlignLeft)
+    grid.addWidget(_muted("默认 8188，不会自动改端口；若被占用会弹窗提醒，请手动调整后点「保存设置」。"), 7, 0, 1, 2)
     dv.addLayout(grid)
     bl.addWidget(dev_card)
 
@@ -393,10 +477,11 @@ def register(app, panel) -> None:
             preset_desc.setText("自定义：当前启动参数与三个预设都不同，可点击上方预设一键恢复为推荐配置。")
 
     def _sync_controls() -> None:
-        combos = [gpu_combo, preview_combo, vram_combo, cross_combo, prec_combo]
+        combos = [env_combo, gpu_combo, preview_combo, vram_combo, cross_combo, prec_combo]
         for w in combos:
             w.blockSignals(True)
         port_spin.blockSignals(True)
+        _set_combo_data(env_combo, envs.current_env(cfg))
         _set_combo_data(gpu_combo, str(d.get("gpu_device", "auto") or "auto"))
         _set_combo_data(preview_combo, str(d.get("preview_method", "auto") or "auto"))
         _set_combo_data(vram_combo, str(d.get("vram_mode", "auto") or "auto"))
@@ -412,6 +497,7 @@ def register(app, panel) -> None:
         _update_vram_desc()
         _update_cross_desc()
         _update_prec_desc()
+        _refresh_env_status()
 
     def apply_preset(key: str) -> None:
         p = next((x for x in PRESETS if x["key"] == key), None)
@@ -474,6 +560,7 @@ def register(app, panel) -> None:
     for key, btn in preset_btns.items():
         btn.clicked.connect(lambda checked=False, k=key: apply_preset(k))
     gpu_combo.currentIndexChanged.connect(on_gpu_changed)
+    env_combo.currentIndexChanged.connect(_on_env_changed)
     preview_combo.currentIndexChanged.connect(on_preview_changed)
     port_spin.valueChanged.connect(on_port_changed)
     step_down.clicked.connect(lambda checked=False: port_spin.stepDown())

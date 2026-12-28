@@ -101,6 +101,24 @@ def detect_gpus() -> list[dict]:
     return gpus
 
 
+def detect_gpu_vendor() -> str:
+    """探测本机显卡厂商：nvidia / amd / intel / cpu（按显卡名判断）。"""
+    gpus = detect_gpus()
+    for g in gpus:
+        name = str(g.get("name") or "").upper()
+        if any(k in name for k in ("NVIDIA", "GEFORCE", "RTX", "GTX", "QUADRO", "TESLA", "TITAN")):
+            return "nvidia"
+    for g in gpus:
+        name = str(g.get("name") or "").upper()
+        if any(k in name for k in ("AMD", "RADEON", "ATI")):
+            return "amd"
+    for g in gpus:
+        name = str(g.get("name") or "").upper()
+        if any(k in name for k in ("INTEL", "ARC", "IRIS", "UHD")):
+            return "intel"
+    return "cpu"
+
+
 def vram_flag_for(vram_mb: int | None) -> str:
     """显存档位自动映射：>=12G 默认 normalvram（不传参）；6-11G lowvram；<6G novram。"""
     if not vram_mb:
@@ -129,6 +147,10 @@ def resolve_vram(cfg: dict, gpu: dict | None) -> str:
 
 def resolve_cross(cfg: dict) -> str:
     mode = str(cfg.get("defaults", {}).get("cross_attn", "auto")).lower()
+    # SageAttention 仅 NVIDIA CUDA 可用；AMD/Intel 环境自动退回默认注意力
+    env = str((cfg.get("defaults", {}) or {}).get("env", "") or "").lower()
+    if mode == "sage" and env in ("amd", "intel"):
+        return ""
     return {
         "auto": "", "sage": "--use-sage-attention", "split": "--use-split-cross-attention",
         "subquad": "--use-quad-cross-attention", "disabled": "--disable-cross-attention",

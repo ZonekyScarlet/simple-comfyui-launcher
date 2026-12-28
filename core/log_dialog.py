@@ -30,12 +30,12 @@ from core.bg import Bg
 
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
-# tqdm 进度行：xx%|███| n/m [00:12<00:15, 1.5it/s, ...]
+# tqdm 进度行：xx%|███| n/m [00:12<00:15, 1.5it/s, ...]；\r 使多帧可能挤在同一行
 _TQDM_RE = re.compile(
-    r"^\s*(?P<prefix>[^|\[\r]*?)\s*(?P<pct>\d{1,3})%\|[^|]*\|\s*"
+    r"(?P<prefix>[^|\[\r]*?)\s*(?P<pct>\d{1,3})%\|[^|]*\|\s*"
     r"(?P<done>[\d.]+\w*)/(?P<total>[\d.]+\w*)\s*\[(?P<rest>[^]]*)\]"
 )
-_SPEED_RE = re.compile(r"[\d.]+\s*(?P<unit>B/s|KB/s|MB/s|GB/s|it/s|s/it)")
+_SPEED_RE = re.compile(r"[\d.?]+\s*(?P<unit>B/s|KB/s|MB/s|GB/s|it/s|s/it)")
 _MODEL_EXT_RE = re.compile(r"\.(?:safetensors|ckpt|pt|pth|gguf|bin)\b", re.I)
 
 
@@ -100,10 +100,12 @@ def parse_progress_line(line: str) -> dict | None:
 
     返回 {"kind": "download"|"generate", "pct": 0-100, "label": str}。
     速度单位为 B/s~GB/s 视为模型下载；it/s 或 s/it 视为采样生成。
+    一行里可能有多帧（tqdm 用 \\r 覆盖刷新后被合并），取最后一帧。
     """
-    m = _TQDM_RE.match(line)
-    if not m:
+    frames = [m for m in _TQDM_RE.finditer(line) if _SPEED_RE.search(m.group("rest"))]
+    if not frames:
         return None
+    m = frames[-1]
     rest = m.group("rest")
     speed = _SPEED_RE.search(rest)
     unit = speed.group("unit") if speed else ""
@@ -119,6 +121,33 @@ def parse_progress_line(line: str) -> dict | None:
         f"{m.group('done')}/{m.group('total')}  {speed_text}"
     )
     return {"kind": kind, "pct": min(100, max(0, int(m.group("pct")))), "label": label}
+
+
+def _clean_line(raw: str) -> str:
+    """清理一行日志：处理 \\r 覆盖帧并去掉 ANSI/乱码。
+
+    tqdm 用 \\r 回车刷新进度，终端里前帧被后帧覆盖；读取时只保留最后一帧，
+    避免把一长串进度帧全显示出来。
+    """
+    parts = [strip_ansi(p) for p in str(raw).split("\r")]
+    parts = [p for p in parts if p.strip()]
+    if not parts:
+        return ""
+    return fix_mojibake(parts[-1])
+
+
+def _collapse_progress(lines: list[str]) -> list[str]:
+    """把连续的同类型进度行折叠成一行（只保留最新帧），避免挤爆行数窗口。"""
+    out: list[str] = []
+    last_kind: str | None = None
+    for ln in lines:
+        info = parse_progress_line(ln)
+        if info is not None and info["kind"] == last_kind and out:
+            out[-1] = ln            # 同类型连续进度：覆盖上一帧
+            continue
+        out.append(ln)
+        last_kind = info["kind"] if info is not None else None
+    return out
 
 
 class LogDialog(QDialog):
@@ -238,9 +267,9 @@ class LogDialog(QDialog):
         self._partial = ""      # 尚未遇到换行的半行
         from PySide6.QtCore import QTimer as _QTimer
         self._timer = _QTimer(self)
-        self._timer.setInterval(1000)
+        self._timer.setInterval(500)     # 0.5 秒轮询，采样进度跟得更紧
         self._timer.timeout.connect(self._on_timer)
-        self._timer.start(1000)
+        self._timer.start(500)
 
         self._load_log()
 
@@ -252,17 +281,21 @@ class LogDialog(QDialog):
 
     # ---------- 进度解析 ----------
     def _update_bars(self, lines: list[str]) -> None:
-        """从最新日志行提取下载/生成进度（取每种类型最后一条）。"""
+        """从最新日志行提取下载/生成进度（取每种类型最后一帧）。
+
+        tqdm 用 \r 回车覆盖刷新，日志里多帧可能挤在同一行，先按 \r 拆帧。
+        """
         dl: dict | None = None
         gen: dict | None = None
-        for ln in lines:
-            info = parse_progress_line(ln)
-            if info is None:
-                continue
-            if info["kind"] == "download":
-                dl = info
-            else:
-                gen = info
+        for raw in lines:
+            for ln in str(raw).split("\r"):
+                info = parse_progress_line(ln)
+                if info is None:
+                    continue
+                if info["kind"] == "download":
+                    dl = info
+                else:
+                    gen = info
         for bar, val, info, active_flag in (
             (self.dl_bar, self.dl_val, dl, "_dl_active"),
             (self.gen_bar, self.gen_val, gen, "_gen_active"),
@@ -274,7 +307,10 @@ class LogDialog(QDialog):
             else:
                 setattr(self, active_flag, True)
                 bar.setValue(info["pct"])
-                val.setText(info["label"])
+                label = info["label"]
+                if info["pct"] >= 100:
+                    label += "  · 已完成"
+                val.setText(label)
         self._bars_widget.setVisible(dl is not None or gen is not None)
 
     def _on_timer(self) -> None:
@@ -310,11 +346,11 @@ class LogDialog(QDialog):
         text = self._partial + chunk.decode("utf-8", errors="replace")
         parts = text.split("\n")
         self._partial = parts.pop()   # 末尾半行留到下次
-        new_lines = [fix_mojibake(strip_ansi(p.rstrip("\r"))) for p in parts]
+        new_lines = [_clean_line(p) for p in parts]
         if not new_lines:
             return
         limit = self._lines_limit(self.cfg)
-        self._lines = (self._lines + new_lines)[-limit:]
+        self._lines = _collapse_progress((self._lines + new_lines)[-limit:])
         self._refresh_view()
 
     # ---------- 行数上限 ----------
@@ -350,7 +386,7 @@ class LogDialog(QDialog):
         else:
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
-                    lines = [fix_mojibake(strip_ansi(ln.rstrip("\r\n"))) for ln in deque(f, maxlen=limit)]
+                    lines = _collapse_progress([_clean_line(ln) for ln in deque(f, maxlen=limit)])
             except OSError as e:
                 err = f"日志读取失败：{e}"
         return {"path": str(path) if path else "", "dir": str(log_dir), "lines": lines, "error": err}
@@ -408,7 +444,7 @@ class LogDialog(QDialog):
         self.status.setText(
             f"共读取 {len(self._lines)} 行，显示 {len(shown)} 行{suffix}　来源：{self._path or self._dir}"
         )
-        self._update_bars(self._lines[-80:])
+        self._update_bars(self._lines)
 
     # ---------- 操作 ----------
     def _copy_log(self) -> None:

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, config, healthcheck, runtime, ui
+from core import branding, config, envs, healthcheck, runtime, ui
 from core.bg import Bg
 
 TITLE = "启动控制"
@@ -463,12 +463,16 @@ def register(app, panel) -> None:
     torch_text = "检测中…"
 
     def _update_summary():
+        env_txt = {
+            "amd": "AMD（部分 CUDA 专属功能不可用）",
+            "intel": "Intel（部分 CUDA 专属功能不可用）",
+        }.get(envs.current_env(cfg), "NVIDIA")
         env_summary.setText(
-            f"显卡：{gpu_text}   ·   显存优化：{vram_text}   ·   "
+            f"运行环境：{env_txt}   ·   显卡：{gpu_text}   ·   显存优化：{vram_text}   ·   "
             f"Cross-Attention：{cross_text}   ·   计算精度：{prec_text}   ·   PyTorch：{torch_text}"
         )
         env_summary.setToolTip(
-            f"整合包路径：{root}\n显卡：{gpu_text}\n显存优化：{vram_text}\n"
+            f"整合包路径：{root}\n运行环境：{env_txt}\n显卡：{gpu_text}\n显存优化：{vram_text}\n"
             f"Cross-Attention：{cross_text}\n计算精度：{prec_text}\nPyTorch：{torch_text}"
         )
 

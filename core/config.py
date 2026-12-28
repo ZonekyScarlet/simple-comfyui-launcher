@@ -41,6 +41,19 @@ def _normalize_root(cfg: dict) -> dict:
     """仅在内存中纠正错层级的整合包路径，不改写磁盘配置。"""
     d = cfg.get("defaults")
     if isinstance(d, dict):
+        # 运行环境：defaults.env 为 nvidia|amd|intel，以此对齐 python_exe
+        env = str(d.get("env", "") or "").strip().lower()
+        if env in ("amd", "intel"):
+            envs = d.get("envs")
+            rel = str(envs.get(env, "") if isinstance(envs, dict) else "").strip()
+            if not rel:
+                rel = f"python_{env}\\Scripts\\python.exe"
+            d["python_exe"] = rel
+        elif env == "nvidia":
+            envs = d.get("envs")
+            rel = str(envs.get("nvidia", "") if isinstance(envs, dict) else "").strip()
+            if rel:
+                d["python_exe"] = rel
         cur = str(d.get("comfyui_root") or "")
         if cur:
             from core.runtime import resolve_bundle_root

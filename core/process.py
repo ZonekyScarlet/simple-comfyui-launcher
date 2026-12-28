@@ -227,13 +227,46 @@ class ComfyProcess:
         return True
 
     def _reader(self, proc: subprocess.Popen) -> None:
+        """读取子进程输出并实时写日志。
+
+        tqdm 进度用 \\r 回车刷新（不换行），按 \\n 迭代会让整段进度卡到结束后
+        才落盘；这里按块读取，按 \\r 与 \\n 一起切分，每帧立即写入。
+        """
         try:
             f = open(self.log_path, "a", encoding="utf-8", errors="replace") if self.log_path else None
         except Exception:
             f = None
+        buf = b""
         try:
-            for raw in proc.stdout:
-                text = _decode_line(raw.rstrip(b"\r\n"))
+            fd = proc.stdout.fileno() if proc.stdout else None
+            while True:
+                chunk = os.read(fd, 4096) if fd is not None else b""
+                if not chunk:
+                    break
+                buf += chunk
+                # 统一按 \r 或 \n 切分：tqdm 的 \r 帧也逐帧落盘
+                while True:
+                    idx = -1
+                    for i, b in enumerate(buf):
+                        if b in (0x0A, 0x0D):
+                            idx = i
+                            break
+                    if idx < 0:
+                        break
+                    seg = buf[:idx]
+                    buf = buf[idx + 1:]
+                    if not seg:
+                        continue
+                    text = _decode_line(seg)
+                    self.tail.append(text)
+                    if f:
+                        try:
+                            f.write(text + "\n")
+                            f.flush()
+                        except Exception:
+                            pass
+            if buf:
+                text = _decode_line(buf)
                 self.tail.append(text)
                 if f:
                     try:
