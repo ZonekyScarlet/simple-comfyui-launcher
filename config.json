@@ -77,5 +77,8 @@
     "mod_sync": true,
     "mod_library": false,
     "mod_gallery": true
+  },
+  "ui": {
+    "gallery_view": "grid"
   }
 }

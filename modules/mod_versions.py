@@ -20,7 +20,6 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -145,6 +144,22 @@ def _do_checkout(comfy_dir: Path, ref: str, git_exe: str) -> dict:
 def _do_fetch(comfy_dir: Path, git_exe: str) -> dict:
     rc, out = gitops.fetch_all(comfy_dir, timeout=180, git_exe=git_exe)
     return {"rc": rc, "out": out}
+
+
+def _fetch_latest_stable_tag(comfy_dir: Path, git_exe: str) -> dict:
+    """拉取远程标签后返回最新稳定版标签（跳过 rc/alpha/beta/pre/dev 预发布标签）。"""
+    fetch_rc, fetch_out = gitops.fetch_all(comfy_dir, timeout=180, git_exe=git_exe)
+    tags = gitops.recent_tags(comfy_dir, 30, git_exe=git_exe)
+    for t in tags:
+        tag = str(t.get("tag") or "")
+        if not tag or re.search(r"(?:rc|alpha|beta|pre|dev)", tag, re.I):
+            continue
+        return {
+            "ok": True, "tag": tag, "ref": str(t.get("ref") or tag),
+            "hash": str(t.get("hash") or ""), "short": str(t.get("short") or ""),
+            "fetch_rc": fetch_rc, "out": fetch_out,
+        }
+    return {"ok": False, "fetch_rc": fetch_rc, "out": fetch_out}
 
 
 def _do_pull(comfy_dir: Path, git_exe: str) -> dict:
@@ -435,7 +450,7 @@ def register(app, panel) -> None:
     btn_row = QHBoxLayout()
     btn_row.setSpacing(10)
     update_btn = _primary_btn("更 新")
-    update_btn.setToolTip("把当前分支更新到远程最新（仅快进合并，不动模型和工作流）")
+    update_btn.setToolTip("只更新到最新稳定版；开发版请在下方「开发版」标签中手动选择最新提交切换")
     switch_btn = _primary_btn("切换到所选提交")
     switch_btn.setToolTip("切换 ComfyUI 到提交历史中选中的版本")
     refresh_remote_btn = _primary_btn("刷新提交历史 (远端)")
@@ -471,16 +486,10 @@ def register(app, panel) -> None:
     tab_hint.setObjectName("Muted")
     top.addWidget(tab_hint)
     top.addStretch(1)
-    refresh_btn_k = QPushButton("刷新")
-    refresh_btn_k.setCursor(Qt.PointingHandCursor)
-    fetch_btn = QPushButton("检查更新")
-    fetch_btn.setCursor(Qt.PointingHandCursor)
-    fetch_btn.setToolTip("从远程获取最新的分支与版本信息，不会改动本地文件")
     pull_btn = QPushButton("拉取最新")
     pull_btn.setCursor(Qt.PointingHandCursor)
-    pull_btn.setToolTip("把当前分支更新到远程最新（仅快进合并，不会改动你的模型和工作流）")
-    for b in (refresh_btn_k, fetch_btn, pull_btn):
-        top.addWidget(b)
+    pull_btn.setToolTip("把当前分支拉取到远程最新（仅快进合并，用于开发分支更新；稳定版请点上方「更 新」）")
+    top.addWidget(pull_btn)
     cv.addLayout(top)
 
     table = QTableWidget(0, len(_HEADERS))
@@ -535,17 +544,6 @@ def register(app, panel) -> None:
 
     foot2 = QHBoxLayout()
     foot2.setSpacing(8)
-    branch_lbl = QLabel("切换分支")
-    branch_lbl.setObjectName("Muted")
-    foot2.addWidget(branch_lbl)
-    branch_combo = QComboBox()
-    branch_combo.setMinimumWidth(180)
-    branch_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    branch_combo.setToolTip("选择要切换到的分支")
-    foot2.addWidget(branch_combo)
-    switch_branch_btn = QPushButton("切换分支")
-    switch_branch_btn.setCursor(Qt.PointingHandCursor)
-    foot2.addWidget(switch_branch_btn)
     back_latest_btn = QPushButton("回到最新")
     back_latest_btn.setCursor(Qt.PointingHandCursor)
     back_latest_btn.setToolTip("切回当前分支的最新提交")
@@ -887,16 +885,13 @@ def register(app, panel) -> None:
         snap_on = bool(snap["busy"])
         blocked = k_busy or pip_on or snap_on
         ok = bool(st["is_repo"] and st["git_ok"]) and not blocked
-        for b in (refresh_btn_k, tab_stable, tab_dev):
+        for b in (tab_stable, tab_dev):
             b.setEnabled(not blocked)
         for b in (update_btn, switch_btn, refresh_remote_btn,
-                  fetch_btn, pull_btn, prev_page_btn, next_page_btn):
+                  pull_btn, prev_page_btn, next_page_btn):
             b.setEnabled(ok)
         switch_btn.setEnabled(ok and st["selected"] is not None)
-        has_branches = bool(st["branches"])
-        branch_combo.setEnabled(ok and has_branches)
-        switch_branch_btn.setEnabled(ok and has_branches)
-        back_latest_btn.setEnabled(ok and (has_branches or st["branch"] not in ("", "HEAD")))
+        back_latest_btn.setEnabled(ok and (bool(st["branches"]) or st["branch"] not in ("", "HEAD")))
         back_prev_btn.setEnabled(ok and bool(st["prev"]))
         prev_page_btn.setEnabled(ok and st["page"] > 1)
         next_page_btn.setEnabled(ok and st["page"] < _total_pages())
@@ -928,20 +923,6 @@ def register(app, panel) -> None:
         to_force_btn.setText(f"强制重装：{'开' if to['force'] else '关'}")
 
     # ---------- 内核：信息填充 ----------
-    def _fill_branches() -> None:
-        branch_combo.blockSignals(True)
-        branch_combo.clear()
-        cur = st["branch"]
-        sel = -1
-        for name in st["branches"]:
-            label = f"{name}（当前）" if name == cur else name
-            branch_combo.addItem(label, name)
-            if name == cur and sel < 0:
-                sel = branch_combo.count() - 1
-        if sel >= 0:
-            branch_combo.setCurrentIndex(sel)
-        branch_combo.blockSignals(False)
-
     def _apply_info(data: dict, notice: str | None = None) -> None:
         st["busy"] = False
         if data.get("is_repo"):
@@ -976,7 +957,6 @@ def register(app, panel) -> None:
                 rows["upstream"].setText(f"本地比远程多 {up['ahead']} 个提交")
             else:
                 rows["upstream"].setText("与远程一致")
-            _fill_branches()
             _render_table()
         else:
             reason = str(data.get("reason") or "当前整合包未启用 git 版本信息，无法切换版本。")
@@ -993,9 +973,6 @@ def register(app, panel) -> None:
             rows["branch"].setText("—")
             rows["head"].setText(reason)
             rows["upstream"].setText("—")
-            branch_combo.blockSignals(True)
-            branch_combo.clear()
-            branch_combo.blockSignals(False)
             _render_table()
         _apply_enabled()
         if not st["busy"]:
@@ -1531,6 +1508,51 @@ def register(app, panel) -> None:
             )
             _load_info(notice="检查更新失败，请重试或请助手处理")
 
+    def _on_update_stable() -> None:
+        if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
+            return
+        if not ui.confirm(
+            panel, "更新到最新稳定版",
+            "确定把 ComfyUI 内核更新到最新稳定版吗？\n\n"
+            "只会更新到官方最新稳定版，不会自动更新到开发版。\n"
+            "如需开发版，请在下方切到「开发版」标签，手动选中最新提交后点「切换到所选提交」。\n\n"
+            "切换前会自动保存保护快照；操作前请先停止 ComfyUI（不影响模型和工作流）。",
+        ):
+            return
+        st["busy"] = True
+        _set_status("正在获取最新稳定版信息…")
+        _apply_enabled()
+
+        def _after_find(res: dict) -> None:
+            st["busy"] = False
+            if not isinstance(res, dict) or not res.get("ok"):
+                _apply_enabled()
+                _set_status("获取稳定版信息失败")
+                QMessageBox.warning(
+                    panel, "更新失败",
+                    "获取最新稳定版失败，可能是网络问题或远程暂无可用版本标签。\n"
+                    "请稍后重试；若一直失败，可请助手协助处理。",
+                )
+                return
+            tag = str(res.get("tag") or "")
+            ref = str(res.get("ref") or tag)
+            head_hash = str(st["head"].get("hash") or "")
+            item_hash = str(res.get("hash") or "")
+            if head_hash and item_hash and (
+                head_hash == item_hash or head_hash.startswith(item_hash)
+            ):
+                _apply_enabled()
+                ui.info(panel, "提示", f"当前已经是最新稳定版 {tag}，无需更新。")
+                _load_info(notice=f"当前已是最新稳定版 {tag}")
+                return
+            _run_checkout(ref, f"已更新到最新稳定版 {tag}")
+
+        bg.run(
+            lambda: _fetch_latest_stable_tag(comfy_dir, git_exe),
+            _after_find,
+            lambda err: _after_find({"ok": False}),
+        )
+
     def _on_pull() -> None:
         if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
             return
@@ -1569,26 +1591,6 @@ def register(app, panel) -> None:
                 "拉取失败：可能有本地修改或冲突，或网络不稳定。\n请先停止 ComfyUI，并让助手协助处理。",
             )
             _load_info(notice="拉取失败，请重试或请助手处理")
-
-    def _on_switch_branch() -> None:
-        if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
-            return
-        name = branch_combo.currentData()
-        if not name:
-            ui.info(panel, "提示", "没有可切换的分支，请先点「检查更新」同步远程分支。")
-            return
-        name = str(name)
-        if name == st["branch"]:
-            ui.info(panel, "提示", f"当前已经在分支「{name}」上，无需切换。")
-            return
-        if not ui.confirm(
-            panel, "切换分支",
-            f"确定切换到分支「{name}」吗？\n\n"
-            "切换前请先停止 ComfyUI；如果当前有未保存的修改，切换可能会失败。\n"
-            "只影响 ComfyUI 内核源码，不会改动你的模型和工作流。",
-        ):
-            return
-        _run_checkout(name, f"已切换到分支 {name}")
 
     def _latest_branch() -> str:
         b = st["branch"]
@@ -1652,13 +1654,10 @@ def register(app, panel) -> None:
     tab_dev.clicked.connect(lambda: _on_tab_kernel("dev"))
     prev_page_btn.clicked.connect(lambda: _on_page(-1))
     next_page_btn.clicked.connect(lambda: _on_page(1))
-    refresh_btn_k.clicked.connect(lambda: _load_info(notice="已刷新版本信息"))
     refresh_remote_btn.clicked.connect(_on_fetch)
-    fetch_btn.clicked.connect(_on_fetch)
-    update_btn.clicked.connect(_on_pull)
+    update_btn.clicked.connect(_on_update_stable)
     pull_btn.clicked.connect(_on_pull)
     switch_btn.clicked.connect(_on_switch_selected)
-    switch_branch_btn.clicked.connect(_on_switch_branch)
     back_latest_btn.clicked.connect(_on_back_latest)
     back_prev_btn.clicked.connect(_on_back_prev)
     table.itemSelectionChanged.connect(lambda: _on_select_row())

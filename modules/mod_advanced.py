@@ -60,15 +60,6 @@ PRESETS = [
         "desc": "默认：自动检测显存并选择最合适的参数，适合绝大多数电脑，推荐日常使用。",
     },
     {
-        "key": "safe",
-        "label": "保守（留余量）",
-        "vram_mode": "auto",
-        "cross_attn": "auto",
-        "prec_mode": "auto",
-        "extra_args": "--reserve-vram 0.8",
-        "desc": "保守（留余量）：在默认基础上为系统预留约 0.8G 显存，适合显存紧张或同时打开其他软件时。",
-    },
-    {
         "key": "compat",
         "label": "兼容模式",
         "vram_mode": "auto",
@@ -474,7 +465,7 @@ def register(app, panel) -> None:
             p = next(x for x in PRESETS if x["key"] == active)
             preset_desc.setText(p["desc"])
         else:
-            preset_desc.setText("自定义：当前启动参数与三个预设都不同，可点击上方预设一键恢复为推荐配置。")
+            preset_desc.setText("自定义：当前启动参数与预设都不同，可点击上方预设一键恢复为推荐配置。")
 
     def _sync_controls() -> None:
         combos = [env_combo, gpu_combo, preview_combo, vram_combo, cross_combo, prec_combo]

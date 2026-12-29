@@ -394,21 +394,27 @@ QFrame#PluginStatCard {
 }
 QLabel#PluginStatLabel { font-size: 11px; color: __MUTED__; }
 QLabel#PluginStatValue { font-size: 22px; font-weight: 700; color: __TEXT__; }
+QWidget#PluginFilterTabs {
+    background: __BTN_BG__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 22px;
+}
 QWidget#PluginFilterTabs QPushButton {
     background: transparent;
     color: __MUTED__;
-    border: none;
-    border-radius: 14px;
-    padding: 5px 14px;
-    font-size: 12px;
+    border: 1px solid transparent;
+    border-radius: 18px;
+    padding: 8px 20px;
+    font-size: 14px;
 }
 QWidget#PluginFilterTabs QPushButton:hover { color: __TEXT__; background: __NAV_HOVER_BG__; }
 QWidget#PluginFilterTabs QPushButton:checked {
     background: __PRIMARY__;
     color: __PRIMARY_TEXT__;
+    border: 1px solid __PRIMARY__;
     font-weight: 600;
 }
-QWidget#PluginFilterTabs QPushButton:checked:hover { background: __ACCENT__; color: __PRIMARY_TEXT__; }
+QWidget#PluginFilterTabs QPushButton:checked:hover { background: __ACCENT__; border-color: __ACCENT__; color: __PRIMARY_TEXT__; }
 QWidget#PluginActionBar {
     background: __CARD_BG__;
     border: 1px solid __CARD_BORDER__;
@@ -647,6 +653,50 @@ def nav_icon(name: str, color: str) -> QIcon:
         p.drawLine(8, 9, 11, 12)
         p.drawLine(11, 12, 17, 9)
         p.drawEllipse(13, 6, 2, 2)
+    else:
+        p.drawEllipse(5, 5, 10, 10)
+    p.end()
+    return QIcon(pm)
+
+
+def filter_icon(name: str, color: str) -> QIcon:
+    """自绘 20x20 单色线性筛选图标，供插件筛选胶囊按钮使用。"""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygon
+
+    pm = QPixmap(20, 20)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), 1.7)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    if name == "all":
+        p.drawRoundedRect(3, 3, 5, 5, 1, 1)
+        p.drawRoundedRect(12, 3, 5, 5, 1, 1)
+        p.drawRoundedRect(3, 12, 5, 5, 1, 1)
+        p.drawRoundedRect(12, 12, 5, 5, 1, 1)
+    elif name == "git":
+        p.drawEllipse(3, 3, 4, 4)
+        p.drawEllipse(3, 13, 4, 4)
+        p.drawEllipse(13, 3, 4, 4)
+        p.drawLine(5, 7, 5, 13)
+        p.drawLine(15, 7, 15, 9)
+        p.drawLine(15, 9, 6, 11)
+    elif name == "local":
+        pts = QPolygon([QPoint(3, 5), QPoint(8, 5), QPoint(10, 7),
+                        QPoint(17, 7), QPoint(17, 16), QPoint(3, 16)])
+        p.drawPolygon(pts)
+        p.drawLine(3, 7, 8, 7)
+    elif name == "outdated":
+        p.drawLine(10, 16, 10, 4)
+        p.drawLine(10, 4, 5, 9)
+        p.drawLine(10, 4, 15, 9)
+        p.drawLine(5, 17, 15, 17)
+    elif name == "disabled":
+        p.drawEllipse(3, 3, 14, 14)
+        p.drawLine(6, 14, 14, 6)
     else:
         p.drawEllipse(5, 5, 10, 10)
     p.end()

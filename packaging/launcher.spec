@@ -69,6 +69,7 @@ splash = Splash(
     text_size=12,
     minify=True,
     always_on_top=False,
+    center="active",   # 双屏：显示在鼠标所在屏幕，避免永远弹在主屏
 )
 
 exe = EXE(

@@ -10,6 +10,7 @@ def _cleanup_update_bak() -> None:
 
     旧版本 exe 改名后的 .bak 名字带版本号（如 启动器-1.0.0.exe.bak），
     所以不能只删「当前 exe 名 + .bak」，要扫同目录所有 .exe.bak。
+    被杀软短暂锁定时，由界面启动后的 QTimer 再调用一次（见 main()）。
     """
     try:
         if not getattr(sys, "frozen", False):
@@ -70,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
     _close_splash()
 
+    from PySide6.QtCore import QTimer
+
+    # 启动瞬间若旧 .bak 被杀软临时锁住，5 秒后再试一次
+    QTimer.singleShot(5000, _cleanup_update_bak)
+
     def _auto_check_update() -> None:
         """启动时异步检查更新：发现新版本才非模态弹出窗口，失败静默。"""
         try:
@@ -108,8 +114,6 @@ def main(argv: list[str] | None = None) -> int:
 
     # 首次打开的三步环境体检；向导完成后会把 defaults.wizard.done 写回配置
     if not (cfg.get("defaults", {}).get("wizard", {}) or {}).get("done", False):
-        from PySide6.QtCore import QTimer
-
         def _first_wizard():
             try:
                 from core.wizard import show_wizard

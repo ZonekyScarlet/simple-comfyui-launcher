@@ -406,12 +406,13 @@ def _write_swap_batch(exe: Path, new_file: Path) -> Path:
     bat = exe.parent / "launcher_update.bat"
     old_s = str(exe)
     new_s = str(new_file)
+    # 旧 exe 备份放到系统临时目录，避免替换失败时在启动器目录留下 .exe.bak
     lines = [
         "@echo off",
         "setlocal",
         f'set "OLD={old_s}"',
         f'set "NEW={new_s}"',
-        'set "BAK=%OLD%.bak"',
+        'set "BAK=%TEMP%\\ComfyUILauncher_update.bak"',
         "rem 等待旧的启动器进程退出（最多约 40 秒）",
         "ping -n 3 127.0.0.1 >nul",
         "set /a __tries=0",
@@ -427,7 +428,7 @@ def _write_swap_batch(exe: Path, new_file: Path) -> Path:
         "if errorlevel 1 goto rollback",
         "ping -n 2 127.0.0.1 >nul",
         'start "" "%OLD%"',
-        "rem 等新进程起来后再删 .bak，删不掉就多试几次（杀软可能短暂锁定）",
+        "rem 等新进程起来后再删备份，删不掉就多试几次（杀软可能短暂锁定）",
         "set /a __del=0",
         ":delbak",
         "set /a __del+=1",

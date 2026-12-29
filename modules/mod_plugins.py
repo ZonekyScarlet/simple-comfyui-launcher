@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtCore import QPoint, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -394,9 +394,19 @@ def register(app, panel) -> None:
     tab_container = QWidget()
     tab_container.setObjectName("PluginFilterTabs")
     tab_l = QHBoxLayout(tab_container)
-    tab_l.setContentsMargins(4, 0, 4, 0)
+    tab_l.setContentsMargins(5, 5, 5, 5)
     tab_l.setSpacing(4)
     tab_btns: dict[str, QPushButton] = {}
+    tab_icon_keys = {
+        "all": "all", "git": "git", "local": "local",
+        "outdated": "outdated", "disabled": "disabled",
+    }
+
+    def _sync_tab_icons() -> None:
+        for k, b in tab_btns.items():
+            color = pal["primary_text"] if b.isChecked() else pal["muted"]
+            b.setIcon(branding.filter_icon(tab_icon_keys[k], color))
+
     for key, label in (
         ("all", "全部"), ("git", "Git"), ("local", "本地"),
         ("outdated", "可更新"), ("disabled", "已禁用"),
@@ -404,11 +414,13 @@ def register(app, panel) -> None:
         b = QPushButton(label)
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
+        b.setIconSize(QSize(18, 18))
         if key == "all":
             b.setChecked(True)
         b.clicked.connect(lambda checked=False, k=key: _set_filter(k))
         tab_btns[key] = b
         tab_l.addWidget(b)
+    _sync_tab_icons()
     tab_l.addStretch(1)
     filter_row.addWidget(tab_container, 3)
     search_edit = QLineEdit()
@@ -471,7 +483,7 @@ def register(app, panel) -> None:
     table.setShowGrid(False)
     table.setSortingEnabled(False)
     table.setContextMenuPolicy(Qt.CustomContextMenu)
-    table.setToolTip("勾选插件后可批量更新、启用/禁用或卸载；右键插件行或点「↗」可打开其 Git 介绍页")
+    table.setToolTip("勾选插件后可批量更新、启用/禁用或卸载；右键插件行可启用/禁用、卸载或打开其 Git 介绍页")
     hh = table.horizontalHeader()
     hh.setHighlightSections(False)
     hh.setSectionsMovable(False)
@@ -523,6 +535,7 @@ def register(app, panel) -> None:
         st["filter"] = key
         for k, b in tab_btns.items():
             b.setChecked(k == key)
+        _sync_tab_icons()
         _render_filtered()
 
     def _selected_rows() -> list[dict]:
@@ -710,11 +723,21 @@ def register(app, panel) -> None:
             return
         row = visible[row_i]
         menu = QMenu(table)
+        busy = bool(st["busy"])
+        act_toggle = menu.addAction("启用" if row.get("disabled") else "禁用")
+        act_toggle.setEnabled(not busy)
+        act_uninstall = menu.addAction("卸载")
+        act_uninstall.setEnabled(not busy)
+        menu.addSeparator()
         act = menu.addAction("打开 Git 介绍页")
         act.setEnabled(bool(_git_homepage(row.get("remote") or "")))
         chosen = menu.exec(table.viewport().mapToGlobal(pos))
         if chosen == act:
             _open_git_page(row)
+        elif chosen == act_toggle:
+            _toggle_rows([row], bool(row.get("disabled")))
+        elif chosen == act_uninstall:
+            _uninstall_rows([row])
 
     table.customContextMenuRequested.connect(_on_context_menu)
 
@@ -896,18 +919,15 @@ def register(app, panel) -> None:
         _rescan(notice=f"{row['name']} 已回退，{_restart_suffix()}" if res.get("rc") == 0 else "回退失败")
 
     # ---------- 启用 / 禁用（目录改名） ----------
-    def _on_toggle_selected(enable: bool) -> None:
-        if st["busy"]:
+    def _toggle_rows(targets: list[dict], enable: bool) -> None:
+        if st["busy"] or not targets:
             return
-        sel = _selected_rows()
         action = "启用" if enable else "禁用"
-        targets = [r for r in sel if (r["disabled"] if enable else not r["disabled"])]
-        if not targets:
-            return
-        if not ui.confirm(
-            panel, f"{action}插件",
-            f"确定{action}选中的 {len(targets)} 个插件吗？\n{action}后需重启 ComfyUI 生效，确定吗？",
-        ):
+        if len(targets) == 1:
+            msg = f"确定{action}插件「{targets[0]['name']}」吗？\n{action}后需重启 ComfyUI 生效。"
+        else:
+            msg = f"确定{action}选中的 {len(targets)} 个插件吗？\n{action}后需重启 ComfyUI 生效，确定吗？"
+        if not ui.confirm(panel, f"{action}插件", msg):
             return
         failed = []
         for r in targets:
@@ -929,28 +949,49 @@ def register(app, panel) -> None:
         done = [r["name"] for r in targets if r["name"] not in failed]
         _rescan(notice=f"{'、'.join(done[:3])} 已{action}，{_restart_suffix()}" if done else "就绪")
 
-    # ---------- 卸载（移到回收目录） ----------
-    def _on_uninstall_selected() -> None:
+    def _on_toggle_selected(enable: bool) -> None:
         if st["busy"]:
             return
         sel = _selected_rows()
-        if not sel:
+        targets = [r for r in sel if (r["disabled"] if enable else not r["disabled"])]
+        if not targets:
             return
-        names = "、".join(r["name"] for r in sel[:3]) + ("等" if len(sel) > 3 else "")
-        if not ui.confirm(
-            panel, "卸载插件",
-            f"确定要卸载选中的 {len(sel)} 个插件（{names}）吗？\n\n"
-            "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
-            "卸载后需重启 ComfyUI 生效。",
-        ):
+        _toggle_rows(targets, enable)
+
+    # ---------- 卸载（移到回收目录） ----------
+    def _uninstall_rows(rows: list[dict]) -> None:
+        if st["busy"] or not rows:
             return
-        items = [(r["name"], r["path"]) for r in sel]
+        if len(rows) == 1:
+            msg = (
+                f"确定要卸载插件「{rows[0]['name']}」吗？\n\n"
+                "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
+                "卸载后需重启 ComfyUI 生效。"
+            )
+        else:
+            names = "、".join(r["name"] for r in rows[:3]) + ("等" if len(rows) > 3 else "")
+            msg = (
+                f"确定要卸载选中的 {len(rows)} 个插件（{names}）吗？\n\n"
+                "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
+                "卸载后需重启 ComfyUI 生效。"
+            )
+        if not ui.confirm(panel, "卸载插件", msg):
+            return
+        items = [(r["name"], r["path"]) for r in rows]
         _set_busy(f"正在卸载 {len(items)} 个插件…")
         bg.run(
             lambda: _do_uninstall_many(items, trash_dir),
             _after_uninstall_many,
             lambda err: _after_uninstall_many({"ok": [], "failed": [n for n, _ in items]}),
         )
+
+    def _on_uninstall_selected() -> None:
+        if st["busy"]:
+            return
+        sel = _selected_rows()
+        if not sel:
+            return
+        _uninstall_rows(sel)
 
     def _after_uninstall_many(res: dict) -> None:
         st["busy"] = False

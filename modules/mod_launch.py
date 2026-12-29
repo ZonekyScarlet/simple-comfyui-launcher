@@ -58,14 +58,14 @@ class _GradientTitle(QLabel):
     def __init__(self, text: str, c1: str, c2: str, parent=None):
         super().__init__(text, parent)
         self._c1, self._c2 = c1, c2
-        self.setFixedHeight(48)
+        self.setFixedHeight(64)
         self.setStyleSheet("background: transparent; border: none;")
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         f = self.font()
-        f.setPixelSize(34)
+        f.setPixelSize(46)
         f.setBold(True)
         p.setFont(f)
         grad = QLinearGradient(0, 0, self.width(), self.height())
@@ -97,10 +97,6 @@ def register(app, panel) -> None:
     left = QVBoxLayout()
     left.setSpacing(10)
     left.addWidget(_GradientTitle("ComfyUI启动器", pal["hero_title"], pal["primary"]))
-    sub = QLabel("显存档位、注意力优化、计算精度全部自动选择，双击即可使用")
-    sub.setObjectName("HeroSub")
-    sub.setWordWrap(True)
-    left.addWidget(sub)
     left.addStretch(1)
     hl.addLayout(left, 1)
 

@@ -2,13 +2,26 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import json
 import os
 import shutil
 import time
 from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QProcess, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
+    QPointF,
+    QProcess,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -24,6 +37,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -60,6 +74,17 @@ TITLE = "图库"
 ORDER = 10
 _BATCH = 60
 _CHUNK = 20
+_THUMB_CACHE_MAX = 3000
+
+
+def _thumb_key(path: str, extra: str = "") -> str:
+    """缩略图缓存键：路径 + 修改时间 + 大小 + 主题；原文件改动后自动换新键。"""
+    try:
+        st = os.stat(path)
+        raw = f"{os.path.normcase(os.path.abspath(path))}|{st.st_mtime_ns}|{st.st_size}|{extra}"
+    except OSError:
+        raw = f"{os.path.normcase(os.path.abspath(path))}|0|0|{extra}"
+    return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:24]
 _FIELDS = [("全部", "all"), ("提示词", "prompt"), ("模型", "model"), ("LoRA", "lora"), ("排除词", "negative")]
 _KINDS = [("全部类型", "all"), ("图片", "image"), ("视频", "video"), ("音频", "audio")]
 _VIEWS = [("全部输出", "all"), ("我的收藏", "favorite"), ("含工作流", "workflow")]
@@ -1151,6 +1176,87 @@ class _VideoCompareDialog(QDialog):
         super().closeEvent(event)
 
 
+class _SmoothListWidget(QListWidget):
+    """滚轮缓动滚动的列表：按像素滚动 + 缓出动画，避免整格跳动。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self._scroll_anim = QPropertyAnimation(self.verticalScrollBar(), b"value", self)
+        self._scroll_anim.setDuration(160)
+        self._scroll_anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def stop_smooth_scroll(self) -> None:
+        self._scroll_anim.stop()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        bar = self.verticalScrollBar()
+        dy = event.angleDelta().y()
+        if dy == 0 or bar.maximum() <= bar.minimum():
+            super().wheelEvent(event)
+            return
+        # 连续滚轮时在当前动画目标值上累加，避免来回抖动
+        base = (
+            int(self._scroll_anim.endValue())
+            if self._scroll_anim.state() == QAbstractAnimation.Running
+            else bar.value()
+        )
+        step = max(60, int(self.viewport().height() * 0.32))
+        delta = -int(dy / 120.0 * step)
+        target = max(bar.minimum(), min(bar.maximum(), base + delta))
+        self._scroll_anim.stop()
+        self._scroll_anim.setStartValue(bar.value())
+        self._scroll_anim.setEndValue(target)
+        self._scroll_anim.start()
+        event.accept()
+
+
+class _ListDelegate(QStyledItemDelegate):
+    """列表模式委托：左侧小缩略图 + 右侧名称与尺寸/类型两行文字。"""
+
+    def __init__(self, parent, pal: dict):
+        super().__init__(parent)
+        self._pal = pal
+
+    def paint(self, painter, option, index) -> None:  # noqa: N802
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        selected = bool(opt.state & QStyle.State_Selected)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        if selected:
+            painter.setPen(QColor(self._pal.get("primary", "#00b783")))
+            painter.setBrush(QColor(self._pal.get("nav_checked_bg", "#12271f")))
+            painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 6, 6)
+        elif opt.state & QStyle.State_MouseOver:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 12))
+            painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 6, 6)
+        icon_rect = opt.rect.adjusted(10, 5, 0, -5)
+        icon_rect.setWidth(opt.rect.height() - 10)
+        if not opt.icon.isNull():
+            opt.icon.paint(painter, icon_rect, Qt.AlignCenter)
+        text_rect = opt.rect.adjusted(icon_rect.width() + 22, 0, -8, 0)
+        lines = str(opt.text or "").split("\n")
+        f = painter.font()
+        f.setPixelSize(13)
+        f.setBold(selected)
+        painter.setFont(f)
+        painter.setPen(QColor(self._pal.get("primary", "#00b783") if selected else self._pal.get("text", "#e6e6e6")))
+        painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, lines[0] if lines else "")
+        if len(lines) > 1 and lines[1]:
+            f2 = painter.font()
+            f2.setPixelSize(11)
+            f2.setBold(False)
+            painter.setFont(f2)
+            painter.setPen(QColor(self._pal.get("muted", "#8794a5")))
+            painter.drawText(text_rect.adjusted(0, 0, 0, -2), Qt.AlignBottom | Qt.AlignLeft, lines[1])
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        return QSize(360, 64)
+
+
 class _GridDelegate(QStyledItemDelegate):
     """图库网格委托：选中/悬停背景完全自绘，避免系统样式把选中色画进图标区域。
 
@@ -1209,8 +1315,10 @@ class _GalleryPage:
             "offset": 0, "has_more": True, "loading": False, "scanning": False,
             "keyword": "", "field": "all", "queue": [], "shown": 0,
             "view": "all", "kind": "all", "source": "",
+            "mode": "grid",
         }
         self.cache: dict[str, QIcon] = {}
+        self._thumb_saves = 0
         self.sizes: dict[str, tuple[int, int] | None] = {}
         self._media_info: dict[str, dict] = {}
         self._thumbs = MediaThumbQueue(panel)
@@ -1221,6 +1329,7 @@ class _GalleryPage:
         self._cmp = None
         self._build()
         self._refresh_facets()
+        self._apply_view_mode(str((self.cfg.get("ui", {}) or {}).get("gallery_view") or "grid"))
         self._poll = QTimer(panel)
         self._poll.timeout.connect(self._drain_progress)
         self._poll.start(150)
@@ -1253,16 +1362,16 @@ class _GalleryPage:
 
         body = QHBoxLayout()
         side = QWidget()
-        side.setFixedWidth(205)
+        side.setFixedWidth(250)
         sv = QVBoxLayout(side)
         sv.setContentsMargins(4, 0, 4, 0)
         sv.setSpacing(6)
-        self.side_list = QListWidget()
+        self.side_list = _SmoothListWidget()
         self.side_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.side_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.side_list.setStyleSheet(
-            f"QListWidget {{ background: transparent; border: none; font-size: 12px; }}"
-            f" QListWidget::item {{ padding: 6px 6px; border-radius: 5px; }}"
+            f"QListWidget {{ background: transparent; border: none; font-size: 14px; }}"
+            f" QListWidget::item {{ padding: 9px 10px; border-radius: 8px; }}"
             f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['primary']}; }}"
         )
         sv.addWidget(self.side_list, 1)
@@ -1282,12 +1391,20 @@ class _GalleryPage:
         self.kind = QComboBox()
         for label, key in _KINDS:
             self.kind.addItem(label, key)
-        bar.addWidget(self.search, 1)
+        # 展示方式：网格 / 列表 / 瀑布流
+        self.view_grid_btn = QPushButton("网格")
+        self.view_list_btn = QPushButton("列表")
+        self.view_flow_btn = QPushButton("瀑布流")
+        for b in (self.view_grid_btn, self.view_list_btn, self.view_flow_btn):
+            b.setObjectName("TabButton")
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            bar.addWidget(b)
         bar.addWidget(self.field)
         bar.addWidget(self.kind)
         rv.addLayout(bar)
 
-        self.list = QListWidget()
+        self.list = _SmoothListWidget()
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.setSelectionRectVisible(True)
         self.list.setViewMode(QListWidget.IconMode)
@@ -1306,6 +1423,10 @@ class _GalleryPage:
             f" border: 1px solid {pal['card_border']}; border-radius: 8px; font-size: 12px; }}"
             f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['primary']}; }}"
         )
+        # 系统 windowsvista/windows11 样式在浅色模式下会用白色填充滚动区视口，
+        # 忽略 QSS 背景；显式给视口上色避免网格出现纯白底。
+        self.list.viewport().setStyleSheet(f"background: {pal['input_bg']};")
+        self.side_list.viewport().setStyleSheet("background: transparent;")
         rv.addWidget(self.list, 1)
         self.status_lbl = ui.muted("就绪")
         rv.addWidget(self.status_lbl)
@@ -1320,6 +1441,9 @@ class _GalleryPage:
         self.search.textChanged.connect(lambda _: self.debounce.start())
         self.field.currentIndexChanged.connect(lambda _: self._reset())
         self.kind.currentIndexChanged.connect(lambda _: self._reset())
+        self.view_grid_btn.clicked.connect(lambda: self._set_view_mode("grid"))
+        self.view_list_btn.clicked.connect(lambda: self._set_view_mode("list"))
+        self.view_flow_btn.clicked.connect(lambda: self._set_view_mode("flow"))
         self.side_list.itemSelectionChanged.connect(self._on_side_changed)
         self.side_list.itemClicked.connect(self._on_side_clicked)
         self.side_list.customContextMenuRequested.connect(self._on_side_menu)
@@ -1329,6 +1453,89 @@ class _GalleryPage:
         del_sc = QShortcut(QKeySequence("Delete"), self.list)
         del_sc.setContext(Qt.WidgetWithChildrenShortcut)
         del_sc.activated.connect(self._trash_selected)
+
+    # ---------------- 展示方式（网格 / 列表 / 瀑布流） ----------------
+    def _set_view_mode(self, mode: str) -> None:
+        if mode not in ("grid", "list", "flow"):
+            mode = "grid"
+        self.st["mode"] = mode
+        ui_cfg = self.cfg.setdefault("ui", {})
+        if isinstance(ui_cfg, dict):
+            ui_cfg["gallery_view"] = mode
+        try:
+            config.save_config(self.cfg)
+        except Exception:  # noqa: BLE001
+            pass
+        self._apply_view_mode(mode)
+
+    def _apply_view_mode(self, mode: str) -> None:
+        """切换展示方式：改委托、图标与网格尺寸；瀑布流按图片真实比例调行高。"""
+        if mode not in ("grid", "list", "flow"):
+            mode = "grid"
+        self.st["mode"] = mode
+        lst = self.list
+        lst.stop_smooth_scroll()
+        keep_sel = [str(lst.item(i).data(Qt.UserRole) or "") for i in range(lst.count())
+                    if lst.item(i).isSelected()]
+        top = lst.verticalScrollBar().value()
+        if mode == "list":
+            lst.setViewMode(QListWidget.ListMode)
+            lst.setFlow(QListWidget.TopToBottom)
+            lst.setWrapping(False)
+            lst.setGridSize(QSize(0, 0))
+            lst.setSpacing(2)
+            lst.setIconSize(QSize(48, 48))
+            lst.setItemDelegate(_ListDelegate(lst, self.pal))
+        else:
+            lst.setViewMode(QListWidget.IconMode)
+            lst.setFlow(QListWidget.LeftToRight)
+            lst.setWrapping(True)
+            lst.setIconSize(QSize(150, 150))
+            lst.setItemDelegate(_GridDelegate(lst, self.pal))
+            if mode == "flow":
+                # 瀑布流：网格宽度固定，高度按当前行内最高缩略图的真实比例变化
+                lst.setSpacing(10)
+                self._layout_flow()
+            else:
+                lst.setGridSize(QSize(182, 204))
+                lst.setSpacing(8)
+        for key, b in (("grid", self.view_grid_btn), ("list", self.view_list_btn),
+                       ("flow", self.view_flow_btn)):
+            b.setChecked(key == mode)
+        # 重新套用选中态并尽量保持滚动位置
+        for i in range(lst.count()):
+            path = str(lst.item(i).data(Qt.UserRole) or "")
+            if path in keep_sel:
+                lst.item(i).setSelected(True)
+        lst.verticalScrollBar().setValue(min(top, lst.verticalScrollBar().maximum()))
+
+    def _layout_flow(self) -> None:
+        """瀑布流布局：按视口宽定列数，行高取该行最高项的缩略比例 + 文字区。"""
+        lst = self.list
+        vw = max(300, lst.viewport().width())
+        cell_w = 182
+        gap = 10
+        cols = max(1, (vw + gap) // (cell_w + gap))
+        lst.setGridSize(QSize(cell_w + gap, 204))
+        rows_meta = [(str(lst.item(i).data(Qt.UserRole) or ""),
+                      self.sizes.get(str(lst.item(i).data(Qt.UserRole) or "")))
+                     for i in range(lst.count())]
+        r = 0
+        while r * cols < len(rows_meta):
+            chunk = rows_meta[r * cols:(r + 1) * cols]
+            max_ratio = 0.0
+            for _p, dims in chunk:
+                if dims:
+                    max_ratio = max(max_ratio, min(2.2, dims[1] / max(1, dims[0])))
+            # 图高 = 宽度/比例（比例 = h/w），封顶 150；文字区 54
+            if max_ratio <= 0:
+                img_h = 150
+            else:
+                img_h = int(max(60, min(150, cell_w / max_ratio if max_ratio >= 1 else 150 * max_ratio)))
+            lst.setGridSize(QSize(cell_w + gap, img_h + 54))
+            r += 1
+        # QListWidget 的 gridSize 全局统一，瀑布流退化为「行高随内容分档」近似效果；
+        # 最后一行按最高项，视觉上接近瀑布流。
 
     # ---------------- 侧栏与筛选 ----------------
     def _side_key(self) -> tuple[str, str]:
@@ -1474,6 +1681,7 @@ class _GalleryPage:
         self.st["queue"] = []
         self.st["shown"] = 0
         self.st["loading"] = False
+        self.list.stop_smooth_scroll()
         self.list.clear()
         total = gallery_index.count(
             self.cfg, self.st["keyword"], self.st["field"],
@@ -1532,12 +1740,103 @@ class _GalleryPage:
         painter.end()
         return pm
 
+    # ---------------- 缩略图磁盘缓存 ----------------
+    def _thumb_dir(self) -> Path:
+        return gallery_index.db_path(self.cfg).parent / "thumbs"
+
+    def _thumb_files(self, path: str) -> tuple[Path, Path] | None:
+        try:
+            key = _thumb_key(path, branding.theme_key(self.cfg))
+            d = self._thumb_dir()
+            return d / f"{key}.png", d / f"{key}.json"
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _load_thumb_cache(self, path: str, kind: str) -> QIcon | None:
+        files = self._thumb_files(path)
+        if not files:
+            return None
+        png, meta_f = files
+        if not png.is_file():
+            return None
+        pm = QPixmap(str(png))
+        if pm.isNull():
+            return None
+        meta: dict = {}
+        try:
+            raw = json.loads(meta_f.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                meta = raw
+        except Exception:  # noqa: BLE001
+            meta = {}
+        w, h = meta.get("w"), meta.get("h")
+        if kind in ("image", "video") and isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+            self.sizes[path] = (w, h)
+        elif kind == "audio":
+            self.sizes.setdefault(path, None)
+        dur = int(meta.get("duration_ms") or 0)
+        if kind in ("video", "audio"):
+            info = self._media_info.setdefault(path, {})
+            info["kind"] = kind
+            if dur:
+                info["duration_ms"] = dur
+        return QIcon(pm)
+
+    def _save_thumb_cache(self, path: str, kind: str, pm: QPixmap, meta: dict | None = None) -> None:
+        if pm.isNull():
+            return
+        files = self._thumb_files(path)
+        if not files:
+            return
+        png, meta_f = files
+        try:
+            png.parent.mkdir(parents=True, exist_ok=True)
+            if not png.exists():
+                pm.save(str(png), "PNG")
+            data = {"kind": kind, "path": path}
+            data.update(meta or {})
+            meta_f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self._thumb_saves += 1
+            if self._thumb_saves % 100 == 1:
+                self._prune_thumb_cache()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _prune_thumb_cache(self) -> None:
+        try:
+            d = self._thumb_dir()
+            pngs = sorted(d.glob("*.png"), key=lambda p: p.stat().st_mtime)
+            if len(pngs) <= _THUMB_CACHE_MAX:
+                return
+            for p in pngs[: len(pngs) - _THUMB_CACHE_MAX]:
+                try:
+                    p.unlink()
+                    p.with_suffix(".json").unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+
     def _icon(self, row: dict) -> QIcon:
         path = str(row.get("path", "") or "")
         cached = self.cache.get(path)
         if cached is not None:
             return cached
         kind = str(row.get("kind") or "image")
+        if kind == "audio":
+            # 音频统一用同一张占位图，不逐个解码波形、不落磁盘缓存
+            icon = QIcon(self._placeholder_icon("audio"))
+            self.sizes.setdefault(path, None)
+            if len(self.cache) > 400:
+                self.cache.clear()
+            self.cache[path] = icon
+            return icon
+        icon = self._load_thumb_cache(path, kind)
+        if icon is not None:
+            if len(self.cache) > 400:
+                self.cache.clear()
+            self.cache[path] = icon
+            return icon
         icon = QIcon()
         if kind == "image":
             try:
@@ -1549,10 +1848,12 @@ class _GalleryPage:
                     reader.setScaledSize(QSize(max(1, int(size.width() * k)), max(1, int(size.height() * k))))
                     img = reader.read()
                     if not img.isNull():
-                        icon = QIcon(QPixmap.fromImage(img))
+                        pm = QPixmap.fromImage(img)
+                        icon = QIcon(pm)
+                        self._save_thumb_cache(path, kind, pm, {"w": size.width(), "h": size.height()})
             except Exception:  # noqa: BLE001
                 icon = QIcon()
-        elif kind in ("video", "audio"):
+        elif kind == "video":
             self._thumbs.request(path, kind)
         self.sizes.setdefault(path, None)
         if icon.isNull():
@@ -1596,6 +1897,11 @@ class _GalleryPage:
             self.sizes[path] = None
         p.end()
         self.cache[path] = QIcon(pm)
+        meta: dict = {"duration_ms": dur}
+        dims = self.sizes.get(path)
+        if kind == "video" and dims:
+            meta["w"], meta["h"] = dims
+        self._save_thumb_cache(path, kind, pm, meta)
         it = self._find_item(path)
         if it is not None:
             it.setIcon(self.cache[path])
@@ -1941,7 +2247,7 @@ class _GalleryPage:
             msg = f"确定将选中的 {len(todo)} 个文件移至系统回收站吗？\n\n{names}"
         else:
             msg = f"确定将以下文件移至系统回收站吗？\n\n{todo[0]}"
-        if not ui.confirm(self.panel, "移至回收站", msg):
+        if not ui.confirm(self.panel, "移至回收站", msg, default_yes=True):
             return False
         done = move_paths_to_recycle_bin(todo)
         if done:

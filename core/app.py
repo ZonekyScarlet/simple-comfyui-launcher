@@ -1,8 +1,8 @@
 """主窗口：左侧导航 + 右侧页面栈 + 模块加载。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QBitmap, QPainter, QPixmap
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QBitmap, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -39,6 +39,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(b.get("product_name", "ComfyUI 启动器"))
         self.resize(1060, 720)
         self.setMinimumSize(940, 640)
+        self._restore_geometry()
         self.proc = ComfyProcess(cfg)
         self.gpus: list[dict] = []
 
@@ -166,11 +167,51 @@ class MainWindow(QMainWindow):
     def _open_update(self) -> None:
         UpdateDialog(self, self.config).exec()
 
+    def _restore_geometry(self) -> None:
+        """恢复上次关闭时的窗口位置（双屏：记住上次所在的屏幕）。
+
+        只信任仍在某块屏幕可用区域内的位置；显示器变动导致越界时退回主屏居中。
+        """
+        try:
+            ui = self.config.get("ui") or {}
+            g = ui.get("geometry") if isinstance(ui, dict) else None
+            if not isinstance(g, dict):
+                return
+            x, y, w, h = g.get("x"), g.get("y"), g.get("w"), g.get("h")
+            if not (isinstance(x, int) and isinstance(y, int)
+                    and isinstance(w, int) and isinstance(h, int)):
+                return
+            if w < 200 or h < 200:
+                return
+            rect = QRect(x, y, w, h)
+            screens = QGuiApplication.screens() or []
+            if not any(s.availableGeometry().intersects(rect) for s in screens):
+                return   # 位置不在任何屏幕内（显示器拔掉了/换分辨率），用默认
+            self.setGeometry(rect)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save_geometry(self) -> None:
+        """保存窗口位置到配置，下次启动回到同一块屏幕。"""
+        try:
+            g = self.geometry()
+            ui = self.config.get("ui")
+            if not isinstance(ui, dict):
+                ui = {}
+                self.config["ui"] = ui
+            ui["geometry"] = {"x": int(g.x()), "y": int(g.y()),
+                              "w": int(g.width()), "h": int(g.height())}
+            from core import config as config_mod
+            config_mod.save_config(self.config)
+        except Exception:  # noqa: BLE001
+            pass
+
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
         branding.apply_titlebar(self, self.config)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._save_geometry()
         try:
             self.proc.shutdown()
         except Exception:
