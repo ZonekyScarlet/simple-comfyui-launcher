@@ -9,6 +9,7 @@ import os
 import re
 from collections import deque
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QFont
@@ -150,6 +151,110 @@ def _collapse_progress(lines: list[str]) -> list[str]:
     return out
 
 
+# 报错识别：Traceback 块、[ERROR]、CUDA OOM 以及 NameError/RuntimeError 这类异常后缀
+_ERR_RE = re.compile(
+    r"Traceback \(most recent call last\)|\[ERROR\]|CUDA out of memory|\b\w*(?:Error|Exception)\b"
+)
+# 发给 WorkBuddy 的正文上限（字符）：中文 URL 编码后约 9 倍，需留在命令行 32767 字符以内
+_AGENT_PROMPT_LIMIT = 2500
+
+
+def collect_errors(lines: list[str], max_lines: int = 120) -> list[str]:
+    """挑出日志里的报错行；Traceback 连同后面堆栈一起带出。"""
+    out: list[str] = []
+    i, n = 0, len(lines)
+    while i < n and len(out) < max_lines:
+        ln = lines[i]
+        if not _ERR_RE.search(ln):
+            i += 1
+            continue
+        out.append(ln)
+        if "Traceback" in ln:
+            j = i + 1
+            while j < n and j - i <= 30 and lines[j].strip() and len(out) < max_lines:
+                out.append(lines[j])
+                j += 1
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def build_agent_prompt(cfg: dict, lines: list[str], path: str) -> str:
+    """拼出发给 WorkBuddy 的检查请求；没有报错行返回空串。"""
+    errs = collect_errors(lines)
+    if not errs:
+        return ""
+    import version
+    from core import envs
+
+    env_key = envs.current_env(cfg)
+    env = envs.ENV_LABELS.get(env_key, env_key)
+    root = str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or "")
+    head = (
+        "请帮我检查下面这份 ComfyUI 运行日志里的报错，说明原因并给出解决步骤。\n"
+        f"环境：{env}；启动器版本：{version.display_version()}；ComfyUI 目录：{root}\n"
+        f"日志文件：{path}\n\n【报错片段】\n"
+    )
+    tail_label = "\n\n【日志最后部分】\n"
+    room = _AGENT_PROMPT_LIMIT - len(head) - len(tail_label)
+    err_text = "\n".join(errs)
+    if len(err_text) > room // 2:
+        err_text = err_text[: room // 2]
+    tail = "\n".join(lines[-200:])
+    tail_room = room - len(err_text)
+    if tail_room <= 0:
+        tail = ""
+    elif len(tail) > tail_room:
+        tail = "…" + tail[-tail_room:]
+    return head + err_text + (tail_label + tail if tail else "")
+
+
+def _task_deeplink(prompt: str) -> str:
+    """WorkBuddy 的 task 协议链接：打开新任务并把 prompt 预填进输入框。"""
+    return "workbuddy://task?" + urlencode(
+        {"action": "start", "prompt": prompt[:8000]}, quote_via=quote
+    )
+
+
+def _workbuddy_exe() -> str:
+    """从 workbuddy:// 协议注册表取程序路径；未安装时返回空串。"""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Classes\workbuddy\shell\open\command"
+        ) as k:
+            cmd = str(winreg.QueryValue(k, "") or "").strip()
+    except OSError:
+        return ""
+    if not cmd:
+        return ""
+    if cmd.startswith('"'):
+        exe = cmd.split('"', 2)[1]
+    else:
+        exe = cmd.split(" ", 1)[0]
+    return exe if exe.lower().endswith(".exe") else ""
+
+
+def open_workbuddy(prompt: str) -> bool:
+    """把 prompt 送进 WorkBuddy：直接带 URL 启动（长链接不受 ShellExecute 限制），失败再走协议。"""
+    url = _task_deeplink(prompt)
+    exe = _workbuddy_exe()
+    if exe:
+        try:
+            import subprocess
+
+            flags = 0x00000008 if os.name == "nt" else 0  # DETACHED_PROCESS
+            subprocess.Popen([exe, url], creationflags=flags, close_fds=True)
+            return True
+        except OSError:
+            pass
+    return QDesktopServices.openUrl(QUrl(url))
+
+
 class LogDialog(QDialog):
     """独立日志查看窗口（非模态）。"""
 
@@ -173,7 +278,10 @@ class LogDialog(QDialog):
         self.btn_refresh = QPushButton("刷新")
         self.btn_copy = QPushButton("复制")
         self.btn_open = QPushButton("打开日志目录")
-        for b in (self.btn_refresh, self.btn_copy, self.btn_open):
+        self.btn_agent = QPushButton("AGENT 检测报错")
+        self.btn_agent.setCursor(Qt.PointingHandCursor)
+        self.btn_agent.setToolTip("自动打开 WorkBuddy，把日志中的报错片段填进对话框，回车即可发送给 AI 排查")
+        for b in (self.btn_refresh, self.btn_copy, self.btn_open, self.btn_agent):
             b.setCursor(Qt.PointingHandCursor)
             tools.addWidget(b)
         tools.addStretch(1)
@@ -260,6 +368,7 @@ class LogDialog(QDialog):
         self.btn_refresh.clicked.connect(self._load_log)
         self.btn_copy.clicked.connect(self._copy_log)
         self.btn_open.clicked.connect(self._open_log_dir)
+        self.btn_agent.clicked.connect(self._send_to_agent)
         self.filter_edit.textChanged.connect(lambda _t: self._render())
 
         # 实时跟进：增量读取新追加的日志行（正文 + 进度条一起刷新）
@@ -460,3 +569,23 @@ class LogDialog(QDialog):
             QMessageBox.information(self, "提示", "日志目录还不存在，启动一次 ComfyUI 后会自动生成。")
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._dir)))
+
+    def _send_to_agent(self) -> None:
+        """把日志里的报错送进 WorkBuddy 的新任务输入框。"""
+        prompt = build_agent_prompt(self.cfg, self._lines, self._path)
+        if not prompt:
+            QMessageBox.information(
+                self, "没有发现报错",
+                "当前日志里没找到 Traceback、[ERROR] 或异常信息，无需检查；\n"
+                "如要人工排查，可点「复制」把日志贴给 AI。",
+            )
+            return
+        if open_workbuddy(prompt):
+            self.status.setText("已打开 WorkBuddy 并填入报错内容，按回车发送即可让 AI 排查")
+        else:
+            QApplication.clipboard().setText(prompt)
+            QMessageBox.warning(
+                self, "未找到 WorkBuddy",
+                "没能启动 WorkBuddy（未检测到 workbuddy:// 协议或程序）。\n"
+                "报错内容已复制到剪贴板，可手动粘贴给 AI。",
+            )

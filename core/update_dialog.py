@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
@@ -15,6 +17,20 @@ from PySide6.QtWidgets import (
 import version
 from core import updater
 from core.bg import Bg
+
+
+def _gh_proxy_url(url: str, cfg: dict) -> str:
+    """github.com 下载地址转 gh-proxy 加速地址；其它域名返回空串。"""
+    u = str(url or "").strip()
+    if not u.lower().startswith(("https://github.com/", "http://github.com/")):
+        return ""
+    mirrors = ((cfg or {}).get("defaults") or {}).get("mirrors") or {}
+    proxy = str(mirrors.get("github_proxy") or "https://gh-proxy.com/").strip()
+    if not proxy:
+        proxy = "https://gh-proxy.com/"
+    if not proxy.endswith("/"):
+        proxy += "/"
+    return proxy + u
 
 
 class UpdateDialog(QDialog):
@@ -49,6 +65,21 @@ class UpdateDialog(QDialog):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
 
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setTextVisible(True)
+        self.bar.setFixedHeight(10)
+        self.bar.hide()
+        lay.addWidget(self.bar)
+
+        self.cancel_btn = QPushButton("取消下载")
+        self.cancel_btn.setCursor(Qt.PointingHandCursor)
+        self.cancel_btn.hide()
+        self.cancel_btn.clicked.connect(self._on_cancel)
+        lay.addWidget(self.cancel_btn)
+
+        self._cancel_event = threading.Event()
         self._bg = Bg(self)
 
     def preset_result(self, res: dict) -> None:
@@ -75,13 +106,17 @@ class UpdateDialog(QDialog):
             self.btn.setEnabled(False)
             self.btn.setText("正在下载…")
             self.status.setText("正在下载…")
+            self.bar.setValue(0)
+            self.bar.show()
+            self.cancel_btn.show()
+            self._cancel_event.clear()
             sha = str(res.get("sha256") or "")
+            fb = _gh_proxy_url(url, self.cfg)
             self._bg.run(
-                lambda: self._download(url, sha),
+                lambda: self._download(url, sha, fb),
                 self._after_download,
                 lambda e: self._after_download({"error": str(e)}),
             )
-            return
         self._busy = True
         self.btn.setEnabled(False)
         self.btn.setText("检查中…")
@@ -92,12 +127,41 @@ class UpdateDialog(QDialog):
             lambda e: self._after_check({"error": str(e)}),
         )
 
-    @staticmethod
-    def _download(url: str, sha: str) -> dict:
-        path = updater.download_file(url, tempfile.gettempdir(), sha256=sha)
-        if not path:
-            return {"error": "未获取到下载文件"}
-        return {"applied": updater.apply_update(path)}
+    def _on_cancel(self) -> None:
+        self._cancel_event.set()
+        self.status.setText("正在取消…")
+        self.cancel_btn.setEnabled(False)
+
+    def _download(self, url: str, sha: str, fallback_url: str = "") -> dict:
+        holder = {"pct": 0.0, "text": ""}
+
+        def on_prog(pct: float, done: int, total: int) -> None:
+            holder["pct"] = pct
+            if total > 0:
+                holder["text"] = f"已下载 {done / 1048576:.1f} / {total / 1048576:.1f} MB"
+
+        def on_ui() -> None:
+            self.bar.setValue(int(holder["pct"]))
+            if holder["text"]:
+                self.status.setText(holder["text"])
+
+        self._prog_timer = QTimer(self)
+        self._prog_timer.timeout.connect(on_ui)
+        self._prog_timer.start(120)
+        try:
+            try:
+                path = updater.download_file(
+                    url, tempfile.gettempdir(), sha256=sha,
+                    progress=on_prog, cancel_event=self._cancel_event,
+                    fallback_url=fallback_url,
+                )
+            except updater.DownloadCancelled:
+                return {"canceled": True}
+            if not path:
+                return {"error": "未获取到下载文件"}
+            return {"applied": updater.apply_update(path)}
+        finally:
+            self._prog_timer.stop()
 
     def _after_check(self, res) -> None:
         res = res if isinstance(res, dict) else {}
@@ -122,9 +186,16 @@ class UpdateDialog(QDialog):
 
     def _after_download(self, out) -> None:
         out = out if isinstance(out, dict) else {}
+        self.bar.hide()
+        self.cancel_btn.hide()
+        self.cancel_btn.setEnabled(True)
+        if out.get("canceled"):
+            self.status.setText("已取消下载；下次点「下载更新」会从断点继续。")
+            self._reset_btn("下载更新")
+            return
         err = str(out.get("error") or "").strip()
         if err:
-            self.status.setText(f"下载失败：{err}")
+            self.status.setText(f"下载失败：{err}\n下次下载会从断点继续，也可稍后重试。")
             self._reset_btn("下载更新")
             return
         self._result = None

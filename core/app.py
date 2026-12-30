@@ -86,7 +86,7 @@ class MainWindow(QMainWindow):
         pn.setObjectName("BrandTitle")
         pn.setAlignment(Qt.AlignHCenter)
         sv.addWidget(pn)
-        cn = QLabel(f'{b.get("company_name", "")} · 公司专用')
+        cn = QLabel(f'{b.get("company_name", "")} AI 课程专用')
         cn.setObjectName("BrandSub")
         cn.setAlignment(Qt.AlignHCenter)
         sv.addWidget(cn)

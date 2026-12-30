@@ -274,6 +274,69 @@ def _sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
+def _download_one(
+    url: str,
+    part: Path,
+    progress,
+    cancel_event,
+    timeout: int,
+    resume_from: int = 0,
+) -> tuple[int, int]:
+    """单地址下载到 part 文件；返回 (done, total)。异常向上抛。"""
+    done, total = 0, 0
+    for retry in (0, 1):
+        headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Encoding": "identity"}
+        if resume_from > 0:
+            headers["Range"] = f"bytes={resume_from}-"
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and resume_from > 0 and retry == 0:
+                # 续传位置无效（.part 损坏或已完整）：清掉后从头再试一次
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+                resume_from = 0
+                continue
+            raise
+        try:
+            with resp:
+                status = getattr(resp, "status", None) or resp.getcode() or 200
+                if resume_from > 0 and status == 206:
+                    mode = "ab"
+                    done = resume_from
+                    total = _total_from_headers(resp, resume_from)
+                else:
+                    mode = "wb"
+                    done = 0
+                    total = _parse_int(resp.headers.get("Content-Length", ""))
+                with open(part, mode) as f:
+                    while True:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise DownloadCancelled("已取消下载")
+                        chunk = resp.read(_CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total > 0:
+                            pct = min(100.0, done * 100.0 / total)
+                        else:
+                            pct = 0.0
+                        if progress is not None:
+                            try:
+                                progress(pct, int(done), int(total))
+                            except Exception:  # noqa: BLE001
+                                pass
+                return done, total
+        except DownloadCancelled:
+            raise
+        return done, total
+    return done, total
+
+
 def download_file(
     url: str,
     dest_dir: str,
@@ -282,6 +345,7 @@ def download_file(
     progress=None,
     cancel_event=None,
     timeout: int = 30,
+    fallback_url: str = "",
 ) -> str:
     """下载文件到 dest_dir，返回最终文件绝对路径。
 
@@ -290,6 +354,8 @@ def download_file(
     - progress(percent, done_bytes, total_bytes)：percent 为 0~100，total 未知时为 0。
     - cancel_event（threading.Event）被置位时抛 DownloadCancelled 并清理 .part。
     - 给了 sha256 时下载后校验，不匹配则删除文件并抛 ValueError("sha256 mismatch")。
+    - 主地址整次失败（超时/断连）时若给 fallback_url 则换备用地址重试一次，
+      .part 进度可跨地址续传（两路下载的是同一文件）。
     - 其它网络/IO 异常原样向上抛，调用方捕获后展示友好提示。
     """
     url = str(url or "").strip()
@@ -322,53 +388,30 @@ def download_file(
         except OSError:
             pass
 
-    attempt = 0
+    urls = [url]
+    fb = str(fallback_url or "").strip()
+    if fb and fb != url:
+        urls.append(fb)
+
     done = 0
     total = 0
-    while True:
-        attempt += 1
-        resume_from = part.stat().st_size if part.exists() else 0
-        headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Accept-Encoding": "identity"}
-        if resume_from > 0:
-            headers["Range"] = f"bytes={resume_from}-"
-        req = urllib.request.Request(url, headers=headers)
+    last_err: Exception | None = None
+    for u in urls:
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 416 and resume_from > 0 and attempt == 1:
-                # 续传位置无效（.part 损坏或已完整）：清掉后从头再试一次
-                _cleanup_part()
-                continue
-            raise
-        try:
-            with resp:
-                status = getattr(resp, "status", None) or resp.getcode() or 200
-                if resume_from > 0 and status == 206:
-                    mode = "ab"
-                    done = resume_from
-                    total = _total_from_headers(resp, resume_from)
-                else:
-                    mode = "wb"
-                    done = 0
-                    total = _parse_int(resp.headers.get("Content-Length", ""))
-                with open(part, mode) as f:
-                    while True:
-                        if cancel_event is not None and cancel_event.is_set():
-                            raise DownloadCancelled("已取消下载")
-                        chunk = resp.read(_CHUNK_SIZE)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        done += len(chunk)
-                        if total > 0:
-                            pct = min(100.0, done * 100.0 / total)
-                        else:
-                            pct = 0.0
-                        _emit(pct, done, total)
+            done, total = _download_one(
+                u, part, progress, cancel_event, timeout,
+                resume_from=part.stat().st_size if part.exists() else 0,
+            )
+            last_err = None
+            break
         except DownloadCancelled:
-            _cleanup_part()
             raise
-        break
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
+            last_err = exc
+            # 换备用地址前保留 .part，下次可跨地址续传
+            continue
+    if last_err is not None:
+        raise last_err
 
     if expect_sha:
         actual = _sha256_of(part).lower()
