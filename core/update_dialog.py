@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
 )
 
@@ -66,12 +67,19 @@ class UpdateDialog(QDialog):
         lay.addWidget(self.status)
 
         self.bar = QProgressBar()
+        self.bar.setObjectName("ResBar")
         self.bar.setRange(0, 100)
         self.bar.setValue(0)
-        self.bar.setTextVisible(True)
-        self.bar.setFixedHeight(10)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        self.bar.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.bar.hide()
         lay.addWidget(self.bar)
+        self._style_bar()
+
+        self._prog = {"pct": 0.0, "text": ""}
+        self._prog_timer = QTimer(self)
+        self._prog_timer.timeout.connect(self._refresh_progress)
 
         self.cancel_btn = QPushButton("取消下载")
         self.cancel_btn.setCursor(Qt.PointingHandCursor)
@@ -110,6 +118,9 @@ class UpdateDialog(QDialog):
             self.bar.show()
             self.cancel_btn.show()
             self._cancel_event.clear()
+            self._prog["pct"] = 0.0
+            self._prog["text"] = ""
+            self._prog_timer.start(100)
             sha = str(res.get("sha256") or "")
             fb = _gh_proxy_url(url, self.cfg)
             self._bg.run(
@@ -117,6 +128,7 @@ class UpdateDialog(QDialog):
                 self._after_download,
                 lambda e: self._after_download({"error": str(e)}),
             )
+            return
         self._busy = True
         self.btn.setEnabled(False)
         self.btn.setText("检查中…")
@@ -127,41 +139,48 @@ class UpdateDialog(QDialog):
             lambda e: self._after_check({"error": str(e)}),
         )
 
+    def _style_bar(self) -> None:
+        from core import branding
+
+        pal = branding.palette_for(branding.theme_key(self.cfg))
+        self.bar.setStyleSheet(
+            f"QProgressBar#ResBar {{ background: {pal['bar_bg']}; border: none; border-radius: 4px; }}"
+            f"QProgressBar#ResBar::chunk {{ background: {pal['primary']}; border-radius: 4px; }}"
+        )
+
+    def _refresh_progress(self) -> None:
+        pct = int(self._prog.get("pct") or 0)
+        self.bar.setValue(max(0, min(100, pct)))
+        text = str(self._prog.get("text") or "")
+        if text:
+            self.status.setText(f"{text}（{pct}%）")
+
     def _on_cancel(self) -> None:
         self._cancel_event.set()
         self.status.setText("正在取消…")
         self.cancel_btn.setEnabled(False)
 
     def _download(self, url: str, sha: str, fallback_url: str = "") -> dict:
-        holder = {"pct": 0.0, "text": ""}
+        holder = self._prog
 
         def on_prog(pct: float, done: int, total: int) -> None:
             holder["pct"] = pct
             if total > 0:
                 holder["text"] = f"已下载 {done / 1048576:.1f} / {total / 1048576:.1f} MB"
+            elif done > 0:
+                holder["text"] = f"已下载 {done / 1048576:.1f} MB"
 
-        def on_ui() -> None:
-            self.bar.setValue(int(holder["pct"]))
-            if holder["text"]:
-                self.status.setText(holder["text"])
-
-        self._prog_timer = QTimer(self)
-        self._prog_timer.timeout.connect(on_ui)
-        self._prog_timer.start(120)
         try:
-            try:
-                path = updater.download_file(
-                    url, tempfile.gettempdir(), sha256=sha,
-                    progress=on_prog, cancel_event=self._cancel_event,
-                    fallback_url=fallback_url,
-                )
-            except updater.DownloadCancelled:
-                return {"canceled": True}
-            if not path:
-                return {"error": "未获取到下载文件"}
-            return {"applied": updater.apply_update(path)}
-        finally:
-            self._prog_timer.stop()
+            path = updater.download_file(
+                url, tempfile.gettempdir(), sha256=sha,
+                progress=on_prog, cancel_event=self._cancel_event,
+                fallback_url=fallback_url,
+            )
+        except updater.DownloadCancelled:
+            return {"canceled": True}
+        if not path:
+            return {"error": "未获取到下载文件"}
+        return {"applied": updater.apply_update(path)}
 
     def _after_check(self, res) -> None:
         res = res if isinstance(res, dict) else {}
@@ -186,6 +205,7 @@ class UpdateDialog(QDialog):
 
     def _after_download(self, out) -> None:
         out = out if isinstance(out, dict) else {}
+        self._prog_timer.stop()
         self.bar.hide()
         self.cancel_btn.hide()
         self.cancel_btn.setEnabled(True)

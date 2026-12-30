@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 
 
 def _cleanup_update_bak() -> None:
@@ -29,12 +30,11 @@ def _cleanup_update_bak() -> None:
 
 
 def _close_splash() -> None:
-    """关闭 PyInstaller 启动画面（源码运行时无 pyi_splash，静默跳过）。"""
+    """关闭 PyInstaller 启动画面（源码运行时没有 splash IPC，静默跳过）。"""
     try:
-        import pyi_splash
+        from core import splash
 
-        pyi_splash.update_text("即将完成…")
-        pyi_splash.close()
+        splash.close()
     except Exception:
         pass
 
@@ -42,6 +42,12 @@ def _close_splash() -> None:
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0].lower() in ("start", "stop", "status", "--daemon", "cli"):
+        try:
+            from core import splash
+
+            splash.close()
+        except Exception:
+            pass
         from core import cli
         return cli.run(args)
 
@@ -51,24 +57,49 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    from PySide6.QtWidgets import QApplication
-
-    from core import branding
-    from core.app import MainWindow
+    from core import splash
     from core.config import load_config
 
     cfg = load_config()
     _cleanup_update_bak()
+    splash.set_progress(10)
+
+    # 加载 logo（启动画面）期间就后台检查更新，不阻塞主窗口创建
+    update_holder: dict = {}
+
+    def _check_update_early() -> None:
+        res = None
+        try:
+            if (cfg.get("update", {}) or {}).get("check_on_start", True):
+                import version
+                from core import updater
+
+                res = updater.check_update(cfg, version.__version__)
+        except Exception:
+            pass
+        update_holder["res"] = res
+
+    threading.Thread(target=_check_update_early, daemon=True).start()
+
+    from PySide6.QtWidgets import QApplication
+
+    from core import branding
+    from core.app import MainWindow
+
+    splash.set_progress(35)
     app = QApplication(sys.argv)
     app.setApplicationName(cfg.get("branding", {}).get("product_name", "ComfyUI 启动器"))
     icon = branding.app_icon(cfg)
     if not icon.isNull():
         app.setWindowIcon(icon)
     branding.apply_theme(app, cfg)
+    splash.set_progress(60)
 
     win = MainWindow(cfg)
+    splash.set_progress(90)
     app.aboutToQuit.connect(win.proc.shutdown)
     win.show()
+    splash.set_progress(100)
     _close_splash()
 
     from PySide6.QtCore import QTimer
@@ -76,25 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     # 启动瞬间若旧 .bak 被杀软临时锁住，5 秒后再试一次
     QTimer.singleShot(5000, _cleanup_update_bak)
 
-    def _auto_check_update() -> None:
-        """启动时异步检查更新：发现新版本才非模态弹出窗口，失败静默。"""
-        try:
-            if not (cfg.get("update", {}) or {}).get("check_on_start", True):
-                return
-            import version
-            from core import updater
-            from core.bg import Bg
-
-            bg = Bg(win)
-            bg.run(
-                lambda: updater.check_update(cfg, version.__version__),
-                lambda res: _show_update(win, res),
-                lambda _e: None,
-            )
-        except Exception:
-            pass
-
-    def _show_update(win, res) -> None:
+    def _show_update(res) -> None:
         try:
             if not isinstance(res, dict) or not res.get("available"):
                 return
@@ -108,9 +121,16 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    from PySide6.QtCore import QTimer
+    def _poll_update_result() -> None:
+        """主窗口出来后再弹出更新窗口（启动画面期间已完成的检查结果）。"""
+        if "res" in update_holder:
+            res = update_holder.pop("res")
+            if res:
+                _show_update(res)
+            return
+        QTimer.singleShot(200, _poll_update_result)
 
-    QTimer.singleShot(3000, _auto_check_update)
+    QTimer.singleShot(300, _poll_update_result)
 
     # 首次打开的三步环境体检；向导完成后会把 defaults.wizard.done 写回配置
     if not (cfg.get("defaults", {}).get("wizard", {}) or {}).get("done", False):

@@ -60,7 +60,43 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# 启动画面脚本注入 set_progress 进度条 RPC（供 core/splash.py 驱动）
+import PyInstaller.building.splash_templates as _splash_tpl
+
+_orig_build_script = _splash_tpl.build_script
+
+_PROGRESS_IPC = '''        # set_progress command
+        if {[string match "set_progress*" $cmd]} {
+            set first [expr {[string first "(" $cmd] + 1}]
+            set last [expr {[string last ")" $cmd] - 1}]
+            set_progress [string range $cmd $first $last]
+        }
+'''
+
+_PROGRESS_PROCS = r'''
+proc set_progress {pct} {
+    if {![string is double -strict $pct]} { return }
+    if {$pct < 0} { set pct 0 }
+    if {$pct > 100} { set pct 100 }
+    .root.canvas coords progress_bar 90 212 [expr {90 + 3.0 * $pct}] 220
+}
+.root.canvas create rectangle 90 212 90 220 -fill #00b783 -outline {} -tags progress_bar
+'''
+
+
+def _build_script_with_progress(text_options=None, always_on_top=False):
+    script = _orig_build_script(text_options=text_options, always_on_top=always_on_top)
+    marker = "        # Implement other procedures here"
+    if marker in script:
+        script = script.replace(marker, _PROGRESS_IPC + marker)
+    script += _PROGRESS_PROCS
+    return script
+
+
+_splash_tpl.build_script = _build_script_with_progress
+
 # 启动画面：onefile 解压期间（bootloader 阶段）就显示，双击后立即有反馈
+# 进度条由主程序通过 core/splash.py 的 set_progress(pct) RPC 驱动（0~100）
 splash = Splash(
     os.path.join(ROOT, "assets", "splash.png"),
     binaries=a.binaries,
