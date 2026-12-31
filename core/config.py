@@ -51,6 +51,117 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+_PYTHON_CANDIDATES = (
+    "python/python.exe", "python_embeded/python.exe", "python_embedded/python.exe",
+    "ComfyUI/venv/Scripts/python.exe", "ComfyUI/.venv/Scripts/python.exe", "venv/Scripts/python.exe",
+)
+
+
+def _is_valid_bundle(path: Path, python_exe: str = "") -> tuple[bool, bool]:
+    """返回 (has_main, has_python)：是否含 ComfyUI/main.py 与常见内嵌 Python。"""
+    try:
+        if not path.is_dir():
+            return False, False
+        has_main = any((path / n / "main.py").is_file() for n in ("ComfyUI", "comfyui"))
+        has_python = any((path / rel).is_file() for rel in _PYTHON_CANDIDATES)
+        py = str(python_exe or "").strip()
+        if not has_python and py:
+            py_path = Path(py)
+            has_python = (py_path if py_path.is_absolute() else path / py_path).is_file()
+        return has_main, has_python
+    except Exception:  # noqa: BLE001
+        return False, False
+
+
+def _fixed_drive_roots() -> list[Path]:
+    """仅枚举本地固定盘符根路径，跳过光驱与网络映射盘。"""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        roots: list[Path] = []
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = f"{letter}:\\"
+            try:
+                if ctypes.windll.kernel32.GetDriveTypeW(drive) == 3:
+                    roots.append(Path(drive))
+            except Exception:  # noqa: BLE001
+                continue
+        return roots
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _norm_path(p: Path | str) -> str:
+    try:
+        return os.path.normpath(str(p))
+    except Exception:  # noqa: BLE001
+        return str(p or "")
+
+
+def auto_detect_bundle_root(current: str, python_exe: str = "", exe_dir: Path | None = None,
+                            scan_drives: bool = True) -> str:
+    """按优先级定位整合包根目录：exe 所在层级 > 当前有效配置 > 浅层扫描候选目录。"""
+    from core.runtime import resolve_bundle_root
+
+    # 优先级 1：随整合包一起解压/移动目录时，绑定 exe 所在目录或其上一层
+    try:
+        if exe_dir is not None:
+            exe_candidates = (exe_dir, exe_dir.parent)
+            best_no_py = ""
+            for cand in exe_candidates:
+                has_main, has_python = _is_valid_bundle(cand, python_exe)
+                if has_main and has_python:
+                    return _norm_path(cand)
+                if has_main and not best_no_py:
+                    best_no_py = _norm_path(cand)
+            if best_no_py:
+                return best_no_py
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 优先级 2：当前配置已有效则保留规范化后的用户选择
+    try:
+        resolved = resolve_bundle_root(current, python_exe)
+        if resolved and _is_valid_bundle(Path(resolved), python_exe)[0]:
+            return _norm_path(resolved)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 优先级 3：仅扫描一层直接子目录，避免深层递归拖慢启动
+    try:
+        scan_roots: list[Path] = []
+        if exe_dir is not None:
+            scan_roots.append(exe_dir)
+        if scan_drives:
+            scan_roots.extend(_fixed_drive_roots())
+        found: list[tuple[bool, bool, str]] = []
+        seen: set[str] = set()
+        for root in scan_roots:
+            try:
+                children = list(root.iterdir())
+            except Exception:  # noqa: BLE001
+                continue
+            for child in children:
+                try:
+                    key = os.path.normcase(_norm_path(child))
+                    if key in seen or not child.is_dir():
+                        continue
+                    seen.add(key)
+                    has_main, has_python = _is_valid_bundle(child, python_exe)
+                    if has_main:
+                        found.append((has_python, "comfy" in child.name.lower(), _norm_path(child)))
+                except Exception:  # noqa: BLE001
+                    continue
+        if found:
+            found.sort(key=lambda x: (not x[0], not x[1], x[2]))
+            return found[0][2]
+    except Exception:  # noqa: BLE001
+        pass
+
+    return _norm_path(current) if current else ""
+
+
 def _normalize_root(cfg: dict) -> dict:
     """仅在内存中纠正错层级的整合包路径，不改写磁盘配置。"""
     d = cfg.get("defaults")
@@ -71,7 +182,12 @@ def _normalize_root(cfg: dict) -> dict:
         cur = str(d.get("comfyui_root") or "")
         if cur:
             from core.runtime import resolve_bundle_root
-            fixed = resolve_bundle_root(cur, str(d.get("python_exe") or ""))
+            py_rel = str(d.get("python_exe") or "")
+            if os.environ.get("COMFY_LAUNCHER_CONFIG", "").strip():
+                fixed = resolve_bundle_root(cur, py_rel)
+            else:
+                exe_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
+                fixed = auto_detect_bundle_root(cur, py_rel, exe_dir=exe_dir)
             if fixed and os.path.normpath(fixed).lower() != os.path.normpath(cur).lower():
                 d["comfyui_root"] = fixed
     return cfg
