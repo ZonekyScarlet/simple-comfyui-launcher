@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import time
 from collections import deque
 from pathlib import Path
@@ -14,7 +15,6 @@ from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QPointF,
-    QProcess,
     QPropertyAnimation,
     QRectF,
     QSize,
@@ -323,7 +323,7 @@ class _DetailDialog(QDialog):
             ("移动到目录…", self._move),
             ("复制到目录…", lambda: self.page._copy_to(str(self.row.get("path", "")))),
             ("重命名…", self._rename),
-            ("在文件夹中显示", lambda: self.page._show_in_folder(str(self.row.get("path", "")))),
+            ("打开所在文件夹并定位文件", lambda: self.page._show_in_folder(str(self.row.get("path", "")))),
             ("删除文件", self._trash),
         ]
         for idx, (text, fn) in enumerate(buttons, start=2):
@@ -1580,6 +1580,9 @@ class _GalleryPage:
             paths = [path]
         menu = QMenu(self.panel)
         if len(paths) > 1:
+            act = menu.addAction("打开所在文件夹并定位文件")
+            act.triggered.connect(lambda _checked=False: self._show_in_folder(path))
+            menu.addSeparator()
             act = menu.addAction(f"删除文件（{len(paths)} 个）")
             act.triggered.connect(lambda _checked=False: self._trash_many(paths))
             return menu
@@ -1617,7 +1620,7 @@ class _GalleryPage:
         add("移动到目录...", lambda: self._move(path))
         add("复制到目录...", lambda: self._copy_to(path))
         add("重命名...", lambda: self._rename(path))
-        add("在文件夹中显示", lambda: self._show_in_folder(path))
+        add("打开所在文件夹并定位文件", lambda: self._show_in_folder(path))
         menu.addSeparator()
         add("删除文件", lambda: self._trash(path))
         return menu
@@ -1801,7 +1804,11 @@ class _GalleryPage:
     def _show_in_folder(self, path: str) -> None:
         p = Path(path)
         if p.exists():
-            QProcess.startDetached("explorer.exe", ["/select,", str(p)])
+            norm = os.path.normpath(str(p.resolve()))
+            if os.name == "nt":
+                subprocess.Popen(f'explorer.exe /select,"{norm}"')
+            else:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.parent)))
         elif p.parent.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.parent)))
 

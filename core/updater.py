@@ -557,6 +557,29 @@ def _safe_size(p: Path) -> int:
 # 自替换（仅 PyInstaller 冻结运行时）
 # ---------------------------------------------------------------------------
 
+def _clean_subprocess_env() -> dict[str, str]:
+    """构造启动新进程用的干净环境：去掉 PyInstaller 注入的变量和 PATH 中的 _MEIPASS 项。"""
+    env = os.environ.copy()
+    for k in list(env):
+        ku = k.upper()
+        if ku.startswith("_PYI_") or ku.startswith("_MEIPASS") or ku in (
+            "TCL_LIBRARY", "TK_LIBRARY", "PYTHONHOME", "PYTHONPATH",
+        ):
+            env.pop(k, None)
+    meipass = getattr(sys, "_MEIPASS", None)
+    path_key = next((k for k in env if k.upper() == "PATH"), None)
+    if meipass and path_key:
+        root = os.path.normcase(os.path.normpath(str(meipass)))
+        kept = []
+        for entry in env[path_key].split(os.pathsep):
+            norm = os.path.normcase(os.path.normpath(entry))
+            if norm == root or norm.startswith(root + os.sep):
+                continue
+            kept.append(entry)
+        env[path_key] = os.pathsep.join(kept)
+    return env
+
+
 def _write_swap_batch(exe: Path, new_file: Path, pid: int | None = None) -> Path:
     pid_val = 0
     try:
@@ -608,6 +631,16 @@ def _write_swap_batch(exe: Path, new_file: Path, pid: int | None = None) -> Path
         'move /Y "%NEWTMP%" "%OLD%" >nul 2>&1',
         "if errorlevel 1 goto rollback",
         'del /F /Q "%NEW%" >nul 2>&1',
+        "set _PYI_APPLICATION_HOME_DIR=",
+        "set _PYI_ARCHIVE_FILE=",
+        "set _PYI_PARENT_PROCESS_LEVEL=",
+        "set _PYI_SPLASH_IPC=",
+        "set _MEIPASS=",
+        "set _MEIPASS2=",
+        "set TCL_LIBRARY=",
+        "set TK_LIBRARY=",
+        "set PYTHONHOME=",
+        "set PYTHONPATH=",
         'start "" "%OLD%"',
         "rem 等新进程起来后再删备份，删不掉就多试几次（杀软可能短暂锁定）",
         "set /a __del=0",
@@ -660,6 +693,7 @@ def apply_update(new_file: str, current_exe: str | None = None, pid: int | None 
         cwd=str(exe.parent),
         creationflags=_CREATE_NO_WINDOW,
         close_fds=True,
+        env=_clean_subprocess_env(),
     )
     return str(bat)
 
