@@ -12,6 +12,8 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -175,29 +177,36 @@ def check_update(cfg: dict, current_version: str) -> dict:
         "sha256": "",
         "force": False,
         "source": "",
+        "mirrors": [],
         "error": "",
     }
     try:
         up = (cfg or {}).get("update", {}) or {}
         if not isinstance(up, dict):
             up = {}
-        feed = str(up.get("feed_url", "") or "").strip()
-        fallback = str(up.get("feed_url_fallback", "") or "").strip()
+        candidates: list[tuple[str, str]] = []
+        for key, label in (
+            ("feed_url", "primary"),
+            ("feed_url_fallback", "fallback"),
+            ("feed_url_fallback2", "fallback"),
+        ):
+            u = str(up.get(key, "") or "").strip()
+            if u and all(u != c[0] for c in candidates):
+                candidates.append((u, label))
+        if not candidates:
+            result["error"] = "未配置更新地址"
+            return result
 
-        manifest, err, source = None, "", ""
-        if feed:
-            manifest, err = fetch_manifest(feed)
+        manifest: dict | None = None
+        err = ""
+        source = ""
+        for u, label in candidates:
+            manifest, err = fetch_manifest(u)
             if manifest is not None:
-                source = "primary"
-        if manifest is None and fallback and fallback != feed:
-            manifest, err2 = fetch_manifest(fallback)
-            if manifest is not None:
-                source = "fallback"
-            else:
-                err = err2 or err
-
+                source = label
+                break
         if manifest is None:
-            result["error"] = err or "未配置更新地址"
+            result["error"] = err or "更新检查失败，请稍后重试"
             return result
 
         latest = str(manifest.get("version", "") or "").strip()
@@ -207,6 +216,14 @@ def check_update(cfg: dict, current_version: str) -> dict:
         result["sha256"] = str(manifest.get("sha256", "") or "").strip().lower()
         result["force"] = bool(manifest.get("force", False))
         result["source"] = source
+        mirrors_raw = manifest.get("mirrors", [])
+        mirrors: list[str] = []
+        if isinstance(mirrors_raw, list):
+            for m in mirrors_raw:
+                ms = str(m or "").strip()
+                if ms and ms not in mirrors:
+                    mirrors.append(ms)
+        result["mirrors"] = mirrors
         result["available"] = bool(latest) and compare_versions(latest, str(current_version or "0")) > 0
         return result
     except Exception:  # noqa: BLE001
@@ -337,6 +354,79 @@ def _download_one(
     return done, total
 
 
+def _download_via_manager(
+    urls: list[str],
+    final: Path,
+    emit,
+    cancel_event,
+    expect_sha: str,
+    connections: int,
+) -> tuple[str, str]:
+    """用 DownloadManager 多线程分片下载，依次尝试候选地址。
+
+    返回 (path, error)：成功时 path 为最终文件绝对路径、error 为空；
+    全部失败时 path 为空、error 为可读错误信息。
+    """
+    from core.downloader import DownloadManager
+
+    last_err = ""
+    for u in urls:
+        dm = DownloadManager(default_connections=connections)
+        tid = dm.enqueue(u, final, sha256=expect_sha or None, connections=connections)
+        status = "error"
+        detail = ""
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                dm.cancel(tid)
+                raise DownloadCancelled("已取消下载")
+            snap = None
+            for s in dm.observe():
+                if s.get("id") == tid:
+                    snap = s
+                    break
+            if snap is None:
+                detail = "下载任务丢失"
+                break
+            emit(
+                float(snap.get("progress") or 0.0),
+                int(snap.get("downloaded") or 0),
+                int(snap.get("total") or 0),
+            )
+            status = str(snap.get("status") or "")
+            if status == "done":
+                break
+            if status == "error":
+                detail = str(snap.get("error") or "下载失败")
+                break
+            time.sleep(0.08)
+        if status == "done":
+            if final.is_file():
+                if expect_sha:
+                    actual = _sha256_of(final).lower()
+                    if actual != expect_sha:
+                        try:
+                            final.unlink()
+                        except OSError:
+                            pass
+                        last_err = "sha256 mismatch"
+                        continue
+                size = _safe_size(final)
+                emit(100.0, size, size)
+                return str(final.resolve()), ""
+            detail = "下载完成但文件不存在"
+        try:
+            dm.cancel(tid)
+        except Exception:  # noqa: BLE001 - 清理失败不影响后续尝试
+            pass
+        try:
+            if final.exists():
+                final.unlink()
+        except OSError:
+            pass
+        last_err = detail or "下载失败"
+    return "", last_err
+
+
 def download_file(
     url: str,
     dest_dir: str,
@@ -346,6 +436,8 @@ def download_file(
     cancel_event=None,
     timeout: int = 30,
     fallback_url: str = "",
+    fallback_urls=None,
+    connections: int = 6,
 ) -> str:
     """下载文件到 dest_dir，返回最终文件绝对路径。
 
@@ -389,9 +481,29 @@ def download_file(
             pass
 
     urls = [url]
-    fb = str(fallback_url or "").strip()
-    if fb and fb != url:
-        urls.append(fb)
+    extra_urls: list[str] = [fallback_url]
+    if fallback_urls:
+        extra_urls.extend(list(fallback_urls))
+    for extra in extra_urls:
+        e = str(extra or "").strip()
+        if e and e not in urls:
+            urls.append(e)
+
+    try:
+        conn = int(connections)
+    except (TypeError, ValueError):
+        conn = 1
+    if conn > 1:
+        try:
+            path, multi_err = _download_via_manager(urls, final, _emit, cancel_event, expect_sha, conn)
+        except DownloadCancelled:
+            raise
+        except ImportError:  # pragma: no cover - 缺少 downloader 时退回单连接
+            path, multi_err = "", ""
+        if path:
+            return path
+        if multi_err:
+            raise RuntimeError(f"下载失败：{multi_err}")
 
     done = 0
     total = 0
@@ -445,65 +557,91 @@ def _safe_size(p: Path) -> int:
 # 自替换（仅 PyInstaller 冻结运行时）
 # ---------------------------------------------------------------------------
 
-def _write_swap_batch(exe: Path, new_file: Path) -> Path:
-    bat = exe.parent / "launcher_update.bat"
+def _write_swap_batch(exe: Path, new_file: Path, pid: int | None = None) -> Path:
+    pid_val = 0
+    try:
+        pid_val = int(pid) if pid is not None else 0
+    except (TypeError, ValueError):
+        pid_val = 0
+    if pid_val <= 0:
+        pid_val = 0
+    tmp_dir = Path(tempfile.gettempdir())
+    bat = tmp_dir / f"ComfyUILauncher_swap_{pid_val or os.getpid()}.bat"
     old_s = str(exe)
     new_s = str(new_file)
-    # 旧 exe 备份放到系统临时目录，避免替换失败时在启动器目录留下 .exe.bak
     lines = [
         "@echo off",
+        "chcp 65001 >nul",
         "setlocal",
         f'set "OLD={old_s}"',
         f'set "NEW={new_s}"',
-        'set "BAK=%TEMP%\\ComfyUILauncher_update.bak"',
-        "rem 等待旧的启动器进程退出（最多约 40 秒）",
-        "ping -n 3 127.0.0.1 >nul",
+        'set "NEWTMP=%OLD%.new"',
+        'set "OLDBAK=%OLD%.bak"',
+    ]
+    if pid_val:
+        lines += [
+            f'set "OLD_PID={pid_val}"',
+            "rem 等待旧启动器进程退出（最多约 60 秒，每秒检查一次）",
+            "set /a __wait=0",
+            ":waitproc",
+            'tasklist /FI "PID eq %OLD_PID%" 2>nul | find "%OLD_PID%" >nul',
+            "if errorlevel 1 goto launch",
+            "set /a __wait+=1",
+            "if %__wait% GEQ 60 goto launch",
+            "ping -n 2 127.0.0.1 >nul",
+            "goto waitproc",
+        ]
+    lines += [
+        ":launch",
+        "rem 先复制到同盘符临时文件，避免跨盘符 move 锁失败",
+        'copy /Y "%NEW%" "%NEWTMP%" >nul 2>&1',
+        "if errorlevel 1 goto fail_copy",
         "set /a __tries=0",
-        ":wait",
-        "set /a __tries+=1",
-        'move /Y "%OLD%" "%BAK%" >nul 2>&1',
+        ":retry_move",
+        'move /Y "%OLD%" "%OLDBAK%" >nul 2>&1',
         "if not errorlevel 1 goto swap",
-        "if %__tries% GEQ 40 goto giveup",
+        "set /a __tries+=1",
+        "if %__tries% GEQ 25 goto fail_move",
         "ping -n 2 127.0.0.1 >nul",
-        "goto wait",
+        "goto retry_move",
         ":swap",
-        'move /Y "%NEW%" "%OLD%" >nul 2>&1',
+        'move /Y "%NEWTMP%" "%OLD%" >nul 2>&1',
         "if errorlevel 1 goto rollback",
-        "ping -n 2 127.0.0.1 >nul",
+        'del /F /Q "%NEW%" >nul 2>&1',
         'start "" "%OLD%"',
         "rem 等新进程起来后再删备份，删不掉就多试几次（杀软可能短暂锁定）",
         "set /a __del=0",
         ":delbak",
         "set /a __del+=1",
-        'del /F /Q "%BAK%" >nul 2>&1',
-        "if not exist \"%BAK%\" goto cleanup",
+        'del /F /Q "%OLDBAK%" >nul 2>&1',
+        'if not exist "%OLDBAK%" goto cleanup',
         "if %__del% GEQ 5 goto cleanup",
         "ping -n 2 127.0.0.1 >nul",
         "goto delbak",
         ":rollback",
-        'move /Y "%BAK%" "%OLD%" >nul 2>&1',
-        "exit /b 2",
-        ":giveup",
-        "exit /b 1",
+        'move /Y "%OLDBAK%" "%OLD%" >nul 2>&1',
+        'del /F /Q "%NEWTMP%" >nul 2>&1',
+        "goto cleanup",
+        ":fail_copy",
+        'del /F /Q "%NEWTMP%" >nul 2>&1',
+        "goto cleanup",
+        ":fail_move",
+        'del /F /Q "%NEWTMP%" >nul 2>&1',
+        "goto cleanup",
         ":cleanup",
-        '(goto) 2>nul & del "%~f0"',
+        '(goto) 2>nul & del /F /Q "%~f0"',
         "",
     ]
     text = "\r\n".join(lines)
-    # cmd.exe 按系统 ANSI 代码页读取批处理，中文路径用 mbcs 写最稳妥
-    encoding = "mbcs" if os.name == "nt" else "utf-8"
-    try:
-        bat.write_bytes(text.encode(encoding, errors="replace"))
-    except LookupError:  # pragma: no cover
-        bat.write_bytes(text.encode("utf-8", errors="replace"))
+    bat.write_bytes(text.encode("utf-8"))
     return bat
 
 
-def apply_update(new_file: str, current_exe: str | None = None) -> str | None:
+def apply_update(new_file: str, current_exe: str | None = None, pid: int | None = None) -> str | None:
     """应用更新：源码运行返回 None；打包运行时生成替换批处理并最小化启动。
 
-    批处理逻辑：等待当前进程退出 → 旧 exe 改名为 .bak → 新文件移动为 exe →
-    启动新 exe → 删除 .bak 与批处理自身。返回批处理路径（源码运行时 None）。
+    批处理逻辑：等待当前进程退出 → 同盘符原子替换（失败可回滚）→
+    启动新 exe → 删除备份与批处理自身。返回批处理路径（源码运行时 None）。
     """
     if not getattr(sys, "frozen", False):
         return None
@@ -513,7 +651,9 @@ def apply_update(new_file: str, current_exe: str | None = None) -> str | None:
         raise FileNotFoundError(f"new file not found: {new}")
     if new == exe:
         raise ValueError("new file is the running executable")
-    bat = _write_swap_batch(exe, new)
+    if pid is None:
+        pid = os.getpid()
+    bat = _write_swap_batch(exe, new, pid)
     comspec = os.environ.get("COMSPEC", "cmd.exe")
     subprocess.Popen(
         [comspec, "/c", str(bat)],

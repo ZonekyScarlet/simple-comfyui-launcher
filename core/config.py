@@ -21,10 +21,23 @@ def resource_path(rel: str) -> Path:
     return APP_DIR / rel
 
 
+def _app_data_dir() -> Path:
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    if local:
+        return Path(local) / "ComfyUILauncher"
+    return Path.home() / ".comfyui_launcher"
+
+
 def _user_config_path() -> Path:
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "config.json"
+        return _app_data_dir() / "config.json"
     return APP_DIR / "config.json"
+
+
+def _backup_dir(path: Path) -> Path:
+    if getattr(sys, "frozen", False):
+        return path.parent / "backups"
+    return path.parent / "_launcher" / "backups"
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -72,25 +85,41 @@ def load_config() -> dict:
     path = resource_path("config.json")
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
-    # 打包后允许 exe 同级 config.json 覆盖内置默认值
-    up = _user_config_path()
-    if getattr(sys, "frozen", False) and up.exists() and up.resolve() != path.resolve():
-        try:
-            with open(up, encoding="utf-8") as f:
-                cfg = _deep_merge(cfg, json.load(f))
-        except Exception:
-            pass
+    # 打包后：内置默认值 + 用户配置；用户配置优先，缺失时兼容 exe 同级旧版 config.json
+    if getattr(sys, "frozen", False):
+        up = _user_config_path()
+        if not up.exists():
+            legacy = Path(sys.executable).resolve().parent / "config.json"
+            if legacy.exists() and legacy.resolve() != path.resolve():
+                up = legacy
+        if up.exists() and up.resolve() != path.resolve():
+            try:
+                with open(up, encoding="utf-8") as f:
+                    cfg = _deep_merge(cfg, json.load(f))
+            except Exception:
+                pass
     return _normalize_root(cfg)
 
 
 def save_config(cfg: dict) -> Path:
     path = _user_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
-        bdir = path.parent / "_launcher" / "backups"
+        bdir = _backup_dir(path)
         bdir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         try:
             shutil.copy2(path, bdir / f"config_{stamp}.json.bak")
+            backups = sorted(
+                bdir.glob("config_*.json.bak"),
+                key=lambda p: (p.name, p.stat().st_mtime),
+                reverse=True,
+            )
+            for old in backups[10:]:
+                try:
+                    old.unlink()
+                except Exception:
+                    pass
         except Exception:
             pass
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")

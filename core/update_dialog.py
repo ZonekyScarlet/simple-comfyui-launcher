@@ -1,11 +1,15 @@
 """版本更新对话框：由侧栏底部「版本更新」打开，检查并下载启动器新版本。"""
 from __future__ import annotations
 
+import os
+import sys
 import tempfile
 import threading
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -34,12 +38,22 @@ def _gh_proxy_url(url: str, cfg: dict) -> str:
     return proxy + u
 
 
+def _format_speed(bps: float) -> str:
+    if bps >= 1048576:
+        return f"{bps / 1048576:.1f} MB/s"
+    return f"{bps / 1024:.1f} KB/s"
+
+
 class UpdateDialog(QDialog):
     def __init__(self, parent, cfg: dict):
         super().__init__(parent)
         self.cfg = cfg
         self._busy = False
         self._result: dict | None = None
+        self._downloaded_path = ""
+        self._speed_bps = 0.0
+        self._last_done = 0
+        self._last_ts = 0.0
         self.setWindowTitle("版本更新")
         self.setMinimumWidth(460)
         lay = QVBoxLayout(self)
@@ -105,6 +119,28 @@ class UpdateDialog(QDialog):
     def _on_click(self) -> None:
         if self._busy:
             return
+        if self._downloaded_path:
+            self._busy = True
+            self.btn.setEnabled(False)
+            self.status.setText("正在退出并应用更新…")
+            try:
+                bat = updater.apply_update(self._downloaded_path, pid=os.getpid())
+            except Exception:  # noqa: BLE001 - 转为中文友好提示
+                self._busy = False
+                self.btn.setEnabled(True)
+                self.btn.setText("立即重启并更新")
+                self.status.setText("应用更新失败，请关闭杀毒软件后重试，或手动下载新版本替换。")
+                return
+            if bat:
+                app = QApplication.instance()
+                if app is not None:
+                    app.quit()
+                return
+            self._busy = False
+            self.btn.setEnabled(True)
+            self.btn.setText("立即重启并更新")
+            self.status.setText("当前环境无法应用更新（开发模式不执行替换，正式 exe 下生效）")
+            return
         res = self._result
         if isinstance(res, dict) and res.get("available"):
             url = str(res.get("url") or "").strip()
@@ -121,11 +157,22 @@ class UpdateDialog(QDialog):
             self._cancel_event.clear()
             self._prog["pct"] = 0.0
             self._prog["text"] = ""
+            self._speed_bps = 0.0
+            self._last_done = 0
+            self._last_ts = 0.0
             self._prog_timer.start(100)
             sha = str(res.get("sha256") or "")
-            fb = _gh_proxy_url(url, self.cfg)
+            mirrors = res.get("mirrors") or []
+            fallback_urls: list[str] = []
+            candidates: list[str] = []
+            if isinstance(mirrors, list):
+                candidates.extend(str(m or "").strip() for m in mirrors)
+            candidates.append(_gh_proxy_url(url, self.cfg))
+            for m in candidates:
+                if m and m != url and m not in fallback_urls:
+                    fallback_urls.append(m)
             self._bg.run(
-                lambda: self._download(url, sha, fb),
+                lambda: self._download(url, sha, fallback_urls),
                 self._after_download,
                 lambda e: self._after_download({"error": str(e)}),
             )
@@ -167,27 +214,41 @@ class UpdateDialog(QDialog):
         self.status.setText("正在取消…")
         self.cancel_btn.setEnabled(False)
 
-    def _download(self, url: str, sha: str, fallback_url: str = "") -> dict:
+    def _download(self, url: str, sha: str, fallback_urls: list[str] | None = None) -> dict:
         holder = self._prog
 
         def on_prog(pct: float, done: int, total: int) -> None:
+            now = time.monotonic()
+            if self._last_ts <= 0:
+                self._last_ts = now
+                self._last_done = done
+            elif now - self._last_ts >= 0.4:
+                dt = now - self._last_ts
+                inst = max(0.0, float(done - self._last_done)) / dt
+                self._speed_bps = inst if self._speed_bps <= 0 else self._speed_bps * 0.7 + inst * 0.3
+                self._last_done = done
+                self._last_ts = now
             holder["pct"] = pct
+            text = ""
             if total > 0:
-                holder["text"] = f"已下载 {done / 1048576:.1f} / {total / 1048576:.1f} MB"
+                text = f"已下载 {done / 1048576:.1f} / {total / 1048576:.1f} MB"
             elif done > 0:
-                holder["text"] = f"已下载 {done / 1048576:.1f} MB"
+                text = f"已下载 {done / 1048576:.1f} MB"
+            if text and self._speed_bps > 0 and done > 0:
+                text += f" · {_format_speed(self._speed_bps)}"
+            holder["text"] = text
 
         try:
             path = updater.download_file(
                 url, tempfile.gettempdir(), sha256=sha,
                 progress=on_prog, cancel_event=self._cancel_event,
-                fallback_url=fallback_url,
+                fallback_urls=fallback_urls or [], connections=6,
             )
         except updater.DownloadCancelled:
             return {"canceled": True}
         if not path:
             return {"error": "未获取到下载文件"}
-        return {"applied": updater.apply_update(path)}
+        return {"path": path}
 
     def _after_check(self, res) -> None:
         res = res if isinstance(res, dict) else {}
@@ -225,9 +286,20 @@ class UpdateDialog(QDialog):
             self.status.setText(f"下载失败：{err}\n下次下载会从断点继续，也可稍后重试。")
             self._reset_btn("下载更新")
             return
-        self._result = None
-        if out.get("applied") is None:
-            self.status.setText("开发模式不执行替换，正式 exe 下生效")
-        else:
-            self.status.setText("更新已下载，重启启动器后生效")
-        self._reset_btn()
+        path = str(out.get("path") or "").strip()
+        if path:
+            if not getattr(sys, "frozen", False):
+                self._result = None
+                self.status.setText("更新已下载（开发模式不执行替换，正式 exe 下生效）")
+                self._reset_btn()
+            else:
+                self._downloaded_path = path
+                self._result = None
+                self._busy = False
+                self.btn.setText("立即重启并更新")
+                self.btn.setObjectName("CompactPrimary")
+                self.btn.setEnabled(True)
+                self.status.setText("新版本已下载并校验完成，点击「立即重启并更新」自动替换并重启。")
+            return
+        self.status.setText("下载失败：未获取到下载文件")
+        self._reset_btn("下载更新")

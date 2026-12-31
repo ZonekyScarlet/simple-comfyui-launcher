@@ -55,8 +55,9 @@
     "envs": {}
   },
   "update": {
-    "feed_url": "https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
-    "feed_url_fallback": "https://gh-proxy.com/https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
+    "feed_url": "https://www.modelscope.cn/models/Zoneky/simple-comfyui-launcher/resolve/master/update.json",
+    "feed_url_fallback": "https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
+    "feed_url_fallback2": "https://gh-proxy.com/https://github.com/ZonekyScarlet/simple-comfyui-launcher/releases/latest/download/update.json",
     "check_on_start": true,
     "channel": "stable"
   },
