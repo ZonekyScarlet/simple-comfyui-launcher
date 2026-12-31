@@ -15,6 +15,7 @@ dist/
 _launcher/
 *.log
 .sync-repo/
+.ms-repo/
 
 # 本地个人配置与备份
 config.local.json

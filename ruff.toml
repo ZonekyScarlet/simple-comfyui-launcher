@@ -9,3 +9,4 @@ exclude = [".venv", ".sync-repo", "build", "dist", "_launcher", ".workbuddy", "p
 [lint.per-file-ignores]
 # publish_env.py 先把仓库根目录加入 sys.path 再导入，E402 属刻意写法
 "tools/publish_env.py" = ["E402"]
+"tools/publish_modelscope.py" = ["E402"]
