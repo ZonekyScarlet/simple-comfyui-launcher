@@ -88,21 +88,21 @@ set ::_cur_pct 0.0
 set ::_target_pct 0.0
 set ::_py_connected 0
 set ::_tick 0
-set ::_alpha 0.0
+set ::_alpha 0.15
 set ::_closing 0
 
-catch { wm attributes . -alpha 0.0 }
+catch { wm attributes . -alpha 0.15 }
 
-.root.canvas create text 240 206 -text "正在启动工作环境…" \
+.root.canvas create text 240 206 -text "\u6b63\u5728\u542f\u52a8\u5de5\u4f5c\u73af\u5883\u2026" \
     -fill #98989d -font {{Microsoft YaHei UI} 9} -tags status_lbl
 
-# 胶囊圆角进度条（左圆帽 + 中段矩形 + 右圆帽 + 扫光高光）
+# Capsule rounded progress bar (left cap + body + right cap + shimmer)
 .root.canvas create oval 90 226 90 232 -fill #0a84ff -outline {} -tags bar_cap_l
 .root.canvas create rectangle 90 226 90 232 -fill #0a84ff -outline {} -tags bar_body
 .root.canvas create oval 90 226 90 232 -fill #0a84ff -outline {} -tags bar_cap_r
 .root.canvas create rectangle 90 226 90 232 -fill #66b8ff -outline {} -tags bar_shimmer
 
-# 底部三颗呼吸脉冲加载点
+# Bottom three breathing pulse dots
 .root.canvas create oval 225 247 230 252 -fill #3a3a40 -outline {} -tags dot_0
 .root.canvas create oval 237 247 242 252 -fill #3a3a40 -outline {} -tags dot_1
 .root.canvas create oval 249 247 254 252 -fill #3a3a40 -outline {} -tags dot_2
@@ -159,7 +159,7 @@ proc _draw_bar {pct} {
     .root.canvas coords bar_body [expr {$x0 + 3.0}] $y0 [expr {$rx - 3.0}] $y1
     .root.canvas coords bar_cap_r [expr {$rx - 6.0}] $y0 $rx $y1
 
-    # 扫光流光条在已填充范围内循环滑过
+    # Shimmer highlight sweeps across the filled range
     set phase [expr {fmod($::_tick * 3.8, 360.0) - 48.0}]
     set sx0 [expr {$x0 + $phase}]
     set sx1 [expr {$sx0 + 44.0}]
@@ -195,7 +195,7 @@ proc _anim_tick {} {
         catch { wm attributes . -alpha $::_alpha }
     }
 
-    # 解压阶段（Python 尚未连接 IPC）缓慢爬升至 28%，保持灵动反馈
+    # Extraction stage (Python not connected to IPC yet): slowly climb to 28%
     if {!$::_py_connected && $::_target_pct < 28.0} {
         set ::_target_pct [expr {$::_target_pct + (28.0 - $::_target_pct) * 0.022}]
     }
@@ -203,7 +203,7 @@ proc _anim_tick {} {
     set ::_cur_pct [expr {$::_cur_pct + ($::_target_pct - $::_cur_pct) * 0.16}]
     _draw_bar $::_cur_pct
 
-    # 三颗脉冲呼吸加载点
+    # Three breathing pulse dots
     for {set i 0} {$i < 3} {incr i} {
         set s [expr {(sin($::_tick * 0.14 - $i * 0.85) + 1.0) * 0.5}]
         set col [_lerp_color 58 58 64 10 132 255 $s]
@@ -228,6 +228,7 @@ def _build_script_with_progress(text_options=None, always_on_top=False):
     if eof_old in script:
         script = script.replace(eof_old, eof_new)
     script += _ANIM_PROCS
+    assert script.isascii(), "PyInstaller SplashWriter requires pure-ASCII Tcl script"
     return script
 
 
