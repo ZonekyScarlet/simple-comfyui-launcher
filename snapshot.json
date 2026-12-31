@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "snapshot_id": "20261228_205746",
-  "created_at": "2026-12-28T20:57:46+08:00",
+  "snapshot_id": "20261231_204105",
+  "created_at": "2026-12-31T20:41:05+08:00",
   "core": {
-    "branch": "",
-    "commit": "908b255d84823bcd8449ce149bdd1ef3706a6490",
-    "short": "908b255d8",
-    "date": "2026-12-23 04:09:13",
-    "subject": "ComfyUI v0.50.0"
+    "branch": "master",
+    "commit": "507b58302b1a4c466d64be50aca5173c88c30da6",
+    "short": "507b58302",
+    "date": "2026-12-31 17:47:44",
+    "subject": "Update PyTorch installation commands for CUDA and ROCm (#18784)"
   },
   "plugins": [
     {
@@ -29,13 +29,6 @@
       "url": "https://github.com/evanspearman/ComfyMath",
       "commit": "c01177221c31b8e5fbc062778fc8254aeb541638",
       "short": "c011772",
-      "disabled": false
-    },
-    {
-      "name": "ComfyUI-Chinese-Translation",
-      "url": "https://github.com/a63976659/ComfyUI-Chinese-Translation.git",
-      "commit": "58baa6e3db51039e1c025016139e6234deb56939",
-      "short": "58baa6e",
       "disabled": false
     },
     {
@@ -85,6 +78,13 @@
       "url": "https://github.com/city96/ComfyUI-GGUF",
       "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
       "short": "6ea2651",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Global-Translation",
+      "url": "https://github.com/a63976659/ComfyUI-Global-Translation.git",
+      "commit": "fd6e95658dd656d46de51d82a0ce620111af27c2",
+      "short": "fd6e956",
       "disabled": false
     },
     {
@@ -214,13 +214,6 @@
       "disabled": false
     },
     {
-      "name": "ComfyUI-MiniMaxH3-TimelineDirector",
-      "url": "https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector.git",
-      "commit": "05a4a7538d747db0354b1650b032a9a2442fcad8",
-      "short": "05a4a75",
-      "disabled": false
-    },
-    {
       "name": "ComfyUI-MOSS-Merge-Presets",
       "url": "https://github.com/slmonker/ComfyUI-MOSS-Merge-Presets.git",
       "commit": "64084e8c889401e60aed77ebcf5140adef8e95c2",
@@ -337,6 +330,13 @@
       "url": "https://github.com/kijai/ComfyUI-SUPIR",
       "commit": "99d49e912c905ce1aaf7d15898f550b40fb3e6cc",
       "short": "99d49e9",
+      "disabled": false
+    },
+    {
+      "name": "ComfyUI-Tela",
+      "url": "https://github.com/6xiaowu9/ComfyUI-Tela.git",
+      "commit": "b1a464c10b42610c8c8656b6c8d8cd24ebf01e07",
+      "short": "b1a464c",
       "disabled": false
     },
     {
