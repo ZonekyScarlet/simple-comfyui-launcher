@@ -38,6 +38,7 @@ class _AccelPage:
         self.st: dict = {"rows": [], "installed": {}, "busy": False, "installing": False}
         self.holder: dict = {"proc": None, "killed": False}
         self.lines: deque[str] = deque()
+        self._stat_refs: list[tuple[QLabel, QLabel, str]] = []
         self._build()
         self._poll = QTimer(panel)
         self._poll.timeout.connect(self._drain_log)
@@ -45,12 +46,13 @@ class _AccelPage:
         plugin.on_first_show(panel, self.refresh)
 
     # ---------------- 界面 ----------------
-    def _stat_card(self, parent: QHBoxLayout, label: str, color: str) -> QLabel:
+    def _stat_card(self, parent: QHBoxLayout, label: str, color_key: str) -> QLabel:
+        color = self.pal.get(color_key, self.pal["primary"])
         box = QFrame()
         box.setObjectName("PluginStatCard")
         v = QVBoxLayout(box)
-        v.setContentsMargins(14, 10, 14, 10)
-        v.setSpacing(2)
+        v.setContentsMargins(16, 12, 16, 12)
+        v.setSpacing(3)
         top = QHBoxLayout()
         top.setSpacing(8)
         dot = QLabel()
@@ -64,14 +66,21 @@ class _AccelPage:
         v.addLayout(top)
         val = QLabel("0")
         val.setObjectName("PluginStatValue")
-        val.setStyleSheet(f"color: {color}; font-size: 22px; font-weight: 700;")
+        val.setStyleSheet(f"color: {color}; font-size: 23px; font-weight: 700;")
         v.addWidget(val)
         parent.addWidget(box, 1)
+        self._stat_refs.append((dot, val, color_key))
         return val
+
+    def apply_theme(self) -> None:
+        self.pal = branding.palette_for(branding.theme_key(self.cfg))
+        for dot, val, key in self._stat_refs:
+            color = self.pal.get(key, self.pal["primary"])
+            dot.setStyleSheet(f"background: {color}; border-radius: 4px;")
+            val.setStyleSheet(f"color: {color}; font-size: 23px; font-weight: 700;")
 
     def _build(self) -> None:
         lay = self.panel.layout()
-        pal = self.pal
         head_row = QHBoxLayout()
         head_v = QVBoxLayout()
         head_v.setSpacing(2)
@@ -90,29 +99,22 @@ class _AccelPage:
 
         stats = QHBoxLayout()
         stats.setSpacing(12)
-        self.stat_installed = self._stat_card(stats, "已装组件", pal["primary"])
-        self.stat_matched = self._stat_card(stats, "可匹配轮子", pal["accent"])
-        self.stat_enabled = self._stat_card(stats, "已启用", pal["muted"])
+        self.stat_installed = self._stat_card(stats, "已装组件", "primary")
+        self.stat_matched = self._stat_card(stats, "可匹配轮子", "success")
+        self.stat_enabled = self._stat_card(stats, "已启用", "muted")
         lay.addLayout(stats)
 
         act = QHBoxLayout()
         act.setSpacing(8)
         self.install_btn = QPushButton("安装/修复所选")
+        self.install_btn.setObjectName("CompactPrimary")
         self.force_btn = QPushButton("强制重装")
         self.abort_btn = QPushButton("强行终止")
-        self.abort_btn.setObjectName("StopButton")
+        self.abort_btn.setObjectName("CompactStopButton")
         self.abort_btn.setEnabled(False)
         self.install_btn.setToolTip("先用主 PyPI 镜像，失败自动切备用镜像与默认源")
         self.force_btn.setToolTip("重新安装所选组件，覆盖已安装版本")
         self.abort_btn.setToolTip("终止正在进行的安装任务")
-        self.abort_btn.setStyleSheet(
-            f"QPushButton {{ background: {pal['stop_bg']}; color: {pal['stop_text']};"
-            f" border: 1px solid {pal['stop_border']}; border-radius: 6px;"
-            " padding: 6px 14px; font-size: 12px; font-weight: 600; }"
-            f"QPushButton:hover {{ background: {pal['stop_hover_bg']}; }}"
-            f"QPushButton:disabled {{ background: {pal['btn_bg']};"
-            f" color: {pal['btn_disabled_text']}; border-color: {pal['btn_disabled_border']}; }}"
-        )
         self.xformers_chk = QCheckBox("同时安装 xformers")
         self.xformers_chk.setToolTip("安装时把与 Torch/CUDA 配套的 xformers 一起装上")
         for b in (self.install_btn, self.force_btn, self.abort_btn):
@@ -155,10 +157,6 @@ class _AccelPage:
         self.log.setMaximumBlockCount(500)
         self.log.setFixedHeight(140)
         self.log.setPlaceholderText("安装日志会实时显示在这里")
-        self.log.setStyleSheet(
-            f"QPlainTextEdit {{ background: {pal['input_bg']}; color: {pal['text']};"
-            f" border: 1px solid {pal['card_border']}; border-radius: 6px; font-size: 12px; }}"
-        )
         lay.addWidget(self.log)
 
         self.refresh_btn.clicked.connect(self.refresh)
@@ -328,4 +326,6 @@ class _AccelPage:
 
 
 def register(app, panel) -> None:
-    panel._accel_page = _AccelPage(app, panel)  # 持有引用，避免后台任务与定时器被回收
+    page = _AccelPage(app, panel)  # 持有引用，避免后台任务与定时器被回收
+    panel._accel_page = page
+    panel._on_theme_changed = page.apply_theme

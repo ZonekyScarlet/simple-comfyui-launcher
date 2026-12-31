@@ -89,8 +89,10 @@ class _WizardDialog(QDialog):
         self.cancel_btn = QPushButton("稍后再说")
         self.prev_btn = QPushButton("上一步")
         self.next_btn = QPushButton("下一步")
+        self.next_btn.setObjectName("CompactPrimary")
         self.apply_btn = QPushButton("一键应用推荐预设")
         self.finish_btn = QPushButton("完成体检")
+        self.finish_btn.setObjectName("CompactPrimary")
         # 主按钮槽固定：第 1/2 步是「下一步」，第 3 步是「完成体检」，同宽同高不跳位。
         # 「上一步」第 1 步以禁用态常驻占位，避免它出现时把「下一步」挤走。
         self.next_btn.setFixedWidth(112)
@@ -113,15 +115,14 @@ class _WizardDialog(QDialog):
         self._update_buttons()
         self._start_check()
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        branding.apply_titlebar(self, self.cfg)
+
     def _make_view(self) -> QPlainTextEdit:
         view = QPlainTextEdit()
         view.setReadOnly(True)
         view.setLineWrapMode(QPlainTextEdit.NoWrap)
-        pal = self.pal
-        view.setStyleSheet(
-            f"QPlainTextEdit {{ background: {pal['input_bg']}; color: {pal['input_text']}; "
-            f"border: 1px solid {pal['card_border']}; border-radius: 6px; padding: 8px; }}"
-        )
         return view
 
     # ---------- 后台任务 ----------

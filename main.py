@@ -29,16 +29,6 @@ def _cleanup_update_bak() -> None:
         pass
 
 
-def _close_splash() -> None:
-    """关闭 PyInstaller 启动画面（源码运行时没有 splash IPC，静默跳过）。"""
-    try:
-        from core import splash
-
-        splash.close()
-    except Exception:
-        pass
-
-
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0].lower() in ("start", "stop", "status", "--daemon", "cli"):
@@ -62,9 +52,9 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     _cleanup_update_bak()
-    splash.set_progress(10)
+    splash.set_progress(12, "正在读取配置…")
 
-    # 加载 logo（启动画面）期间就后台检查更新，不阻塞主窗口创建
+    # 加载启动画面期间就后台检查更新，不阻塞主窗口创建
     update_holder: dict = {}
 
     def _check_update_early() -> None:
@@ -86,21 +76,30 @@ def main(argv: list[str] | None = None) -> int:
     from core import branding
     from core.app import MainWindow
 
-    splash.set_progress(35)
+    splash.set_progress(35, "正在初始化图形界面…")
     app = QApplication(sys.argv)
     app.setApplicationName(cfg.get("branding", {}).get("product_name", "ComfyUI 启动器"))
     icon = branding.app_icon(cfg)
     if not icon.isNull():
         app.setWindowIcon(icon)
+
+    # 源码运行（无 PyInstaller 启动画面）时显示 60fps Apple 动画启动窗
+    qt_sp = splash.show_qt_splash(cfg)
+    if qt_sp is not None:
+        splash.set_progress(40, "正在应用外观主题…")
+        app.processEvents()
+
     branding.apply_theme(app, cfg)
-    splash.set_progress(60)
+    splash.set_progress(65, "正在加载功能模块…")
+    if qt_sp is not None:
+        app.processEvents()
 
     win = MainWindow(cfg)
-    splash.set_progress(90)
+    splash.set_progress(92, "正在准备主工作区…")
+    if qt_sp is not None:
+        app.processEvents()
     app.aboutToQuit.connect(win.proc.shutdown)
-    win.show()
-    splash.set_progress(100)
-    _close_splash()
+    splash.finish_into(win)
 
     from PySide6.QtCore import QTimer
 

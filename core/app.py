@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QBitmap, QGuiApplication, QPainter, QPixmap
+from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -50,37 +50,31 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        # ---- 左侧导航（圆形品牌标识 + 图标菜单） ----
+        # ---- 左侧导航（macOS 侧栏 + Squircle 应用图标 + 胶囊菜单） ----
         side = QFrame()
         side.setObjectName("Sidebar")
-        side.setFixedWidth(208)
+        side.setFixedWidth(214)
         sv = QVBoxLayout(side)
-        sv.setContentsMargins(14, 22, 14, 14)
+        sv.setContentsMargins(14, 24, 14, 16)
         sv.setSpacing(4)
 
         logo = QLabel()
         logo.setObjectName("LogoAvatar")
-        logo.setFixedSize(108, 108)
+        logo.setFixedSize(88, 88)
         logo.setAlignment(Qt.AlignCenter)
         pm = QPixmap(branding.logo_pixmap_path(cfg))
         if not pm.isNull():
-            inner = pm.scaled(72, 72, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            canvas = QPixmap(104, 104)
+            inner = pm.scaled(68, 68, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            canvas = QPixmap(88, 88)
             canvas.fill(Qt.transparent)
             cp = QPainter(canvas)
-            cp.drawPixmap((104 - inner.width()) // 2, (104 - inner.height()) // 2, inner)
+            cp.setRenderHint(QPainter.Antialiasing)
+            cp.setRenderHint(QPainter.SmoothPixmapTransform)
+            cp.drawPixmap((88 - inner.width()) // 2, (88 - inner.height()) // 2, inner)
             cp.end()
-            mask = QBitmap(canvas.size())
-            mask.fill(Qt.color0)
-            mp = QPainter(mask)
-            mp.setBrush(Qt.color1)
-            mp.setPen(Qt.NoPen)
-            mp.drawEllipse(0, 0, 104, 104)
-            mp.end()
-            canvas.setMask(mask)
             logo.setPixmap(canvas)
         sv.addWidget(logo, alignment=Qt.AlignHCenter)
-        sv.addSpacing(12)
+        sv.addSpacing(10)
 
         pn = QLabel("ComfyUI")
         pn.setObjectName("BrandTitle")
@@ -90,10 +84,10 @@ class MainWindow(QMainWindow):
         cn.setObjectName("BrandSub")
         cn.setAlignment(Qt.AlignHCenter)
         sv.addWidget(cn)
-        sv.addSpacing(20)
+        sv.addSpacing(18)
 
         self.nav_layout = QVBoxLayout()
-        self.nav_layout.setSpacing(4)
+        self.nav_layout.setSpacing(3)
         sv.addLayout(self.nav_layout)
         sv.addStretch(1)
 
@@ -116,7 +110,7 @@ class MainWindow(QMainWindow):
         # ---- 右侧内容 ----
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
-        wl.setContentsMargins(24, 20, 24, 20)
+        wl.setContentsMargins(26, 22, 26, 22)
         wl.setSpacing(0)
         self.stack = QStackedWidget()
         wl.addWidget(self.stack)
@@ -151,6 +145,20 @@ class MainWindow(QMainWindow):
             self.nav_layout.itemAt(0).widget().setChecked(True)
             self.stack.setCurrentIndex(0)
             self._switch(0)
+
+    def _refresh_nav_icons(self) -> None:
+        """主题切换后按新调色板重新生成侧栏导航图标。"""
+        pal = branding.palette_for(branding.theme_key(self.config))
+        for i, (key, _normal, _checked) in enumerate(self._nav_icons):
+            if not key:
+                continue
+            w = self.nav_layout.itemAt(i).widget()
+            if not isinstance(w, QPushButton):
+                continue
+            normal = branding.nav_icon(key, pal["nav_text"])
+            checked = branding.nav_icon(key, pal["nav_checked_text"])
+            self._nav_icons[i] = (key, normal, checked)
+            w.setIcon(checked if w.isChecked() else normal)  # pyright: ignore[reportArgumentType]
 
     def _switch(self, idx: int) -> None:
         self.stack.setCurrentIndex(idx)

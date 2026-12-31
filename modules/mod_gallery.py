@@ -85,7 +85,6 @@ def _thumb_key(path: str, extra: str = "") -> str:
     except OSError:
         raw = f"{os.path.normcase(os.path.abspath(path))}|0|0|{extra}"
     return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:24]
-_FIELDS = [("全部", "all"), ("提示词", "prompt"), ("模型", "model"), ("LoRA", "lora"), ("排除词", "negative")]
 _KINDS = [("全部类型", "all"), ("图片", "image"), ("视频", "video"), ("音频", "audio")]
 _VIEWS = [("全部输出", "all"), ("我的收藏", "favorite"), ("含工作流", "workflow")]
 
@@ -147,21 +146,40 @@ class _Canvas(QGraphicsView):
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self._item = None
+        self._fit_mode = True
+        self.on_key = None
 
     def set_pixmap(self, pm: QPixmap) -> None:
         self._scene.clear()
         self._item = self._scene.addPixmap(pm) if not pm.isNull() else None
         self._scene.setSceneRect(self._scene.itemsBoundingRect())
+        self._fit_mode = True
         self.fit_image()
 
     def fit_image(self) -> None:
+        self._fit_mode = True
         if self._item is not None:
             self.resetTransform()
             self.fitInView(self._item, Qt.KeepAspectRatio)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        # 窗口放大/全屏时保持「适应窗口」：按新尺寸重新缩放，图片自动变大
+        if self._fit_mode and self._item is not None:
+            self.resetTransform()
+            self.fitInView(self._item, Qt.KeepAspectRatio)
+
     def wheelEvent(self, event) -> None:
+        self._fit_mode = False
         factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
         self.scale(factor, factor)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key in (Qt.Key_Left, Qt.Key_Right) and self.on_key is not None:
+            self.on_key(key)
+            return
+        super().keyPressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:
         self.fit_image()
@@ -226,18 +244,14 @@ class _DetailDialog(QDialog):
         root.setContentsMargins(10, 10, 10, 10)
         left = QVBoxLayout()
         bar = QHBoxLayout()
-        self.prev_btn = QPushButton("← 上一张")
-        self.next_btn = QPushButton("下一张 →")
         self.counter_lbl = ui.muted("")
+        hint_lbl = ui.muted("← / → 键切换图片")
         fit_btn = QPushButton("适应窗口")
         ext_btn = QPushButton("外部打开")
-        self.prev_btn.clicked.connect(lambda: self.step(-1))
-        self.next_btn.clicked.connect(lambda: self.step(1))
         fit_btn.clicked.connect(lambda: self.canvas.fit_image())
         ext_btn.clicked.connect(self._open_external)
-        bar.addWidget(self.prev_btn)
-        bar.addWidget(self.next_btn)
         bar.addWidget(self.counter_lbl)
+        bar.addWidget(hint_lbl)
         bar.addStretch(1)
         bar.addWidget(fit_btn)
         bar.addWidget(ext_btn)
@@ -363,6 +377,7 @@ class _DetailDialog(QDialog):
         scroll.setStyleSheet(f"QScrollArea#GalleryDetailScroll {{ background: {pal['card_bg']}; border: none; }}")
         scroll.viewport().setStyleSheet(f"background: {pal['card_bg']};")
         scroll.setWidget(panel_w)
+        scroll.setFixedWidth(324)   # 固定右侧信息栏宽度，窗口放大/全屏时全部留给图片
         root.addWidget(scroll)
 
         self._media_kind = ""
@@ -385,6 +400,9 @@ class _DetailDialog(QDialog):
         self._player.mediaStatusChanged.connect(self._on_media_status)
         self._player.errorOccurred.connect(self._on_media_err)
         self._sink.videoFrameChanged.connect(self._on_vframe)
+        self.canvas.on_key = self._on_canvas_key
+        for _b in self.findChildren(QPushButton):
+            _b.setFocusPolicy(Qt.NoFocus)
         self._load()
 
     def _stop_media(self) -> None:
@@ -457,8 +475,6 @@ class _DetailDialog(QDialog):
         self.prompt_text.setPlainText(str(self.row.get("prompt") or ""))
         self.neg_text.setPlainText(str(self.row.get("negative_prompt") or ""))
         self.cmp_btn.setEnabled(bool(self.page.compare_a and self.page.compare_a != path))
-        self.prev_btn.setEnabled(self.idx > 0)
-        self.next_btn.setEnabled(self.idx + 1 < len(self.paths))
         self.counter_lbl.setText(f"{self.idx + 1} / {len(self.paths)}")
         self.setWindowTitle(f"详情 - {self.row.get('name') or Path(path).name}")
 
@@ -602,6 +618,9 @@ class _DetailDialog(QDialog):
         if 0 <= nxt < len(self.paths):
             self.idx = nxt
             self._load()
+
+    def _on_canvas_key(self, key) -> None:
+        self.step(-1 if key == Qt.Key_Left else 1)
 
     def _toggle_fav(self) -> None:
         path = str(self.row.get("path", ""))
@@ -1229,8 +1248,10 @@ class _ListDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(self._pal.get("nav_checked_bg", "#12271f")))
             painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 6, 6)
         elif opt.state & QStyle.State_MouseOver:
+            hover = QColor(self._pal.get("text", "#e6ebf1"))
+            hover.setAlpha(18)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 12))
+            painter.setBrush(hover)
             painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 6, 6)
         icon_rect = opt.rect.adjusted(10, 5, 0, -5)
         icon_rect.setWidth(opt.rect.height() - 10)
@@ -1281,8 +1302,10 @@ class _GridDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(self._pal.get("nav_checked_bg", "#12271f")))
             painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 8, 8)
         elif opt.state & QStyle.State_MouseOver:
+            hover = QColor(self._pal.get("text", "#e6ebf1"))
+            hover.setAlpha(18)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 255, 255, 12))
+            painter.setBrush(hover)
             painter.drawRoundedRect(opt.rect.adjusted(1, 1, -1, -1), 8, 8)
         # 画图标：完整绘制，不做选中态裁切
         icon_rect = opt.rect.adjusted(
@@ -1369,11 +1392,6 @@ class _GalleryPage:
         self.side_list = _SmoothListWidget()
         self.side_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.side_list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.side_list.setStyleSheet(
-            f"QListWidget {{ background: transparent; border: none; font-size: 14px; }}"
-            f" QListWidget::item {{ padding: 9px 10px; border-radius: 8px; }}"
-            f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['primary']}; }}"
-        )
         sv.addWidget(self.side_list, 1)
         body.addWidget(side)
 
@@ -1385,23 +1403,18 @@ class _GalleryPage:
         self.search = QLineEdit()
         self.search.setPlaceholderText("输入关键词即时搜索，多个词用空格分隔")
         self.search.setClearButtonEnabled(True)
-        self.field = QComboBox()
-        for label, key in _FIELDS:
-            self.field.addItem(label, key)
         self.kind = QComboBox()
         for label, key in _KINDS:
             self.kind.addItem(label, key)
-        # 展示方式：网格 / 列表 / 瀑布流
-        self.view_grid_btn = QPushButton("网格")
-        self.view_list_btn = QPushButton("列表")
-        self.view_flow_btn = QPushButton("瀑布流")
-        for b in (self.view_grid_btn, self.view_list_btn, self.view_flow_btn):
-            b.setObjectName("TabButton")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            bar.addWidget(b)
-        bar.addWidget(self.field)
+        # 展示方式选项：网格 / 列表
+        self.view_combo = QComboBox()
+        for label, key in (("网格", "grid"), ("列表", "list")):
+            self.view_combo.addItem(f"{label} ▾", key)
+        self.view_combo.setFixedWidth(110)
+        self.view_combo.setToolTip("切换展示方式：网格 / 列表")
+        bar.addWidget(self.view_combo)
         bar.addWidget(self.kind)
+        bar.addStretch(1)
         rv.addLayout(bar)
 
         self.list = _SmoothListWidget()
@@ -1418,15 +1431,7 @@ class _GalleryPage:
         self.list.setSpacing(8)
         self.list.setItemDelegate(_GridDelegate(self.list, pal))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.list.setStyleSheet(
-            f"QListWidget {{ background: {pal['input_bg']}; color: {pal['text']};"
-            f" border: 1px solid {pal['card_border']}; border-radius: 8px; font-size: 12px; }}"
-            f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['primary']}; }}"
-        )
-        # 系统 windowsvista/windows11 样式在浅色模式下会用白色填充滚动区视口，
-        # 忽略 QSS 背景；显式给视口上色避免网格出现纯白底。
-        self.list.viewport().setStyleSheet(f"background: {pal['input_bg']};")
-        self.side_list.viewport().setStyleSheet("background: transparent;")
+        self._apply_styles()
         rv.addWidget(self.list, 1)
         self.status_lbl = ui.muted("就绪")
         rv.addWidget(self.status_lbl)
@@ -1439,11 +1444,9 @@ class _GalleryPage:
         self.debounce.timeout.connect(self._reset)
         self.rescan_btn.clicked.connect(lambda: self.rescan(True))
         self.search.textChanged.connect(lambda _: self.debounce.start())
-        self.field.currentIndexChanged.connect(lambda _: self._reset())
         self.kind.currentIndexChanged.connect(lambda _: self._reset())
-        self.view_grid_btn.clicked.connect(lambda: self._set_view_mode("grid"))
-        self.view_list_btn.clicked.connect(lambda: self._set_view_mode("list"))
-        self.view_flow_btn.clicked.connect(lambda: self._set_view_mode("flow"))
+        self.view_combo.currentIndexChanged.connect(
+            lambda _i: self._set_view_mode(str(self.view_combo.currentData() or "grid")))
         self.side_list.itemSelectionChanged.connect(self._on_side_changed)
         self.side_list.itemClicked.connect(self._on_side_clicked)
         self.side_list.customContextMenuRequested.connect(self._on_side_menu)
@@ -1454,9 +1457,53 @@ class _GalleryPage:
         del_sc.setContext(Qt.WidgetWithChildrenShortcut)
         del_sc.activated.connect(self._trash_selected)
 
-    # ---------------- 展示方式（网格 / 列表 / 瀑布流） ----------------
+    # ---------------- 展示方式（网格 / 列表） ----------------
+    def _apply_styles(self) -> None:
+        """按当前主题套用图库内联样式（皮肤切换时也会重新调用）。"""
+        pal = self.pal
+        self.side_list.setStyleSheet(
+            f"QListWidget {{ background: transparent; border: none; font-size: 13px; }}"
+            f" QListWidget::item {{ padding: 8px 10px; border-radius: 9px; }}"
+            f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['nav_checked_text']}; font-weight: 600; }}"
+        )
+        self.list.setStyleSheet(
+            f"QListWidget {{ background: {pal['input_bg']}; color: {pal['text']};"
+            f" border: 1px solid {pal['card_border']}; border-radius: 12px; font-size: 12px; }}"
+            f" QListWidget::item:selected {{ background: {pal['nav_checked_bg']}; color: {pal['nav_checked_text']}; }}"
+        )
+        # 系统 windowsvista/windows11 样式在浅色模式下会用白色填充滚动区视口，
+        # 忽略 QSS 背景；显式给视口上色避免网格出现纯白底。
+        self.list.viewport().setStyleSheet(f"background: {pal['input_bg']};")
+        self.side_list.viewport().setStyleSheet("background: transparent;")
+
+    def apply_theme(self) -> None:
+        """皮肤切换后让图库背景、自绘文字与缩略图底色跟随新主题。"""
+        pal = branding.palette_for(branding.theme_key(self.cfg))
+        if pal == self.pal:
+            return
+        self.pal = pal
+        self.cache.clear()
+        try:
+            self._thumbs.reset()
+        except Exception:  # noqa: BLE001
+            pass
+        self._apply_styles()
+        lst = self.list
+        if str(self.st.get("mode") or "grid") == "list":
+            lst.setItemDelegate(_ListDelegate(lst, self.pal))
+        else:
+            lst.setItemDelegate(_GridDelegate(lst, self.pal))
+        for i in range(lst.count()):
+            it = lst.item(i)
+            row = it.data(Qt.UserRole + 1)
+            if isinstance(row, dict):
+                it.setIcon(self._icon(row))
+                it.setText(self._item_text(row))
+        lst.viewport().update()
+        self.side_list.viewport().update()
+
     def _set_view_mode(self, mode: str) -> None:
-        if mode not in ("grid", "list", "flow"):
+        if mode not in ("grid", "list"):
             mode = "grid"
         self.st["mode"] = mode
         ui_cfg = self.cfg.setdefault("ui", {})
@@ -1469,8 +1516,8 @@ class _GalleryPage:
         self._apply_view_mode(mode)
 
     def _apply_view_mode(self, mode: str) -> None:
-        """切换展示方式：改委托、图标与网格尺寸；瀑布流按图片真实比例调行高。"""
-        if mode not in ("grid", "list", "flow"):
+        """切换展示方式：改委托、图标与网格尺寸。"""
+        if mode not in ("grid", "list"):
             mode = "grid"
         self.st["mode"] = mode
         lst = self.list
@@ -1482,60 +1529,30 @@ class _GalleryPage:
             lst.setViewMode(QListWidget.ListMode)
             lst.setFlow(QListWidget.TopToBottom)
             lst.setWrapping(False)
-            lst.setGridSize(QSize(0, 0))
             lst.setSpacing(2)
             lst.setIconSize(QSize(48, 48))
             lst.setItemDelegate(_ListDelegate(lst, self.pal))
+            # ListMode 下 gridSize 必须给出行高，否则所有项会叠在 y=0 只显示一条
+            lst.setGridSize(QSize(0, 68))
         else:
             lst.setViewMode(QListWidget.IconMode)
             lst.setFlow(QListWidget.LeftToRight)
             lst.setWrapping(True)
             lst.setIconSize(QSize(150, 150))
             lst.setItemDelegate(_GridDelegate(lst, self.pal))
-            if mode == "flow":
-                # 瀑布流：网格宽度固定，高度按当前行内最高缩略图的真实比例变化
-                lst.setSpacing(10)
-                self._layout_flow()
-            else:
-                lst.setGridSize(QSize(182, 204))
-                lst.setSpacing(8)
-        for key, b in (("grid", self.view_grid_btn), ("list", self.view_list_btn),
-                       ("flow", self.view_flow_btn)):
-            b.setChecked(key == mode)
+            lst.setGridSize(QSize(182, 204))
+            lst.setSpacing(8)
+        idx = self.view_combo.findData(mode)
+        if idx >= 0 and idx != self.view_combo.currentIndex():
+            self.view_combo.blockSignals(True)
+            self.view_combo.setCurrentIndex(idx)
+            self.view_combo.blockSignals(False)
         # 重新套用选中态并尽量保持滚动位置
         for i in range(lst.count()):
             path = str(lst.item(i).data(Qt.UserRole) or "")
             if path in keep_sel:
                 lst.item(i).setSelected(True)
         lst.verticalScrollBar().setValue(min(top, lst.verticalScrollBar().maximum()))
-
-    def _layout_flow(self) -> None:
-        """瀑布流布局：按视口宽定列数，行高取该行最高项的缩略比例 + 文字区。"""
-        lst = self.list
-        vw = max(300, lst.viewport().width())
-        cell_w = 182
-        gap = 10
-        cols = max(1, (vw + gap) // (cell_w + gap))
-        lst.setGridSize(QSize(cell_w + gap, 204))
-        rows_meta = [(str(lst.item(i).data(Qt.UserRole) or ""),
-                      self.sizes.get(str(lst.item(i).data(Qt.UserRole) or "")))
-                     for i in range(lst.count())]
-        r = 0
-        while r * cols < len(rows_meta):
-            chunk = rows_meta[r * cols:(r + 1) * cols]
-            max_ratio = 0.0
-            for _p, dims in chunk:
-                if dims:
-                    max_ratio = max(max_ratio, min(2.2, dims[1] / max(1, dims[0])))
-            # 图高 = 宽度/比例（比例 = h/w），封顶 150；文字区 54
-            if max_ratio <= 0:
-                img_h = 150
-            else:
-                img_h = int(max(60, min(150, cell_w / max_ratio if max_ratio >= 1 else 150 * max_ratio)))
-            lst.setGridSize(QSize(cell_w + gap, img_h + 54))
-            r += 1
-        # QListWidget 的 gridSize 全局统一，瀑布流退化为「行高随内容分档」近似效果；
-        # 最后一行按最高项，视觉上接近瀑布流。
 
     # ---------------- 侧栏与筛选 ----------------
     def _side_key(self) -> tuple[str, str]:
@@ -1674,7 +1691,7 @@ class _GalleryPage:
     # ---------------- 分批加载 ----------------
     def _reset(self) -> None:
         self.st["keyword"] = self.search.text().strip()
-        self.st["field"] = str(self.field.currentData() or "all")
+        self.st["field"] = "all"
         self.st["kind"] = str(self.kind.currentData() or "all")
         self.st["offset"] = 0
         self.st["has_more"] = True
@@ -2229,7 +2246,7 @@ class _GalleryPage:
             return False
         if not Path(path).exists():
             gallery_index.remove_paths(self.cfg, [path])
-            self._after_fs_change()
+            self._after_fs_change([path])
             return True
         return self._trash_many([path])
 
@@ -2254,7 +2271,7 @@ class _GalleryPage:
             gallery_index.remove_paths(self.cfg, done)
             for p in done:
                 self.cache.pop(p, None)
-            self._after_fs_change()
+            self._after_fs_change(done)
             self.status_lbl.setText(
                 f"已移至回收站 {len(done)} 个文件" if len(done) > 1 else f"已移至回收站：{Path(done[0]).name}"
             )
@@ -2266,8 +2283,33 @@ class _GalleryPage:
             )
         return not failed
 
-    def _after_fs_change(self) -> None:
+    def _remove_listed(self, paths: list[str]) -> None:
+        """删除后直接从列表移除对应项，保持当前滚动位置不回到顶部。"""
+        gone = {str(p) for p in paths if p}
+        if not gone:
+            return
+        lst = self.list
+        lst.stop_smooth_scroll()
+        bar = lst.verticalScrollBar()
+        top = bar.value()
+        removed = 0
+        for i in range(lst.count() - 1, -1, -1):
+            it = lst.item(i)
+            if str(it.data(Qt.UserRole) or "") in gone:
+                lst.takeItem(i)
+                removed += 1
+        if removed:
+            self.st["shown"] = max(0, int(self.st.get("shown") or 0) - removed)
+            self.st["offset"] = max(0, int(self.st.get("offset") or 0) - removed)
+        bar.setValue(min(top, bar.maximum()))
+        if removed and self.st.get("has_more") and bar.maximum() == 0 and not self.st.get("loading"):
+            self._load_more()
+
+    def _after_fs_change(self, removed: list[str] | None = None) -> None:
         self._refresh_facets()
+        if removed:
+            self._remove_listed(removed)
+            return
         self._reset()
 
     # ---------------- 后台扫描 ----------------
@@ -2316,4 +2358,6 @@ class _GalleryPage:
 
 
 def register(app, panel) -> None:
-    panel._gallery_page = _GalleryPage(app, panel)  # 持有引用，避免定时器与后台桥接被回收
+    page = _GalleryPage(app, panel)  # 持有引用，避免定时器与后台桥接被回收
+    panel._gallery_page = page
+    panel._on_theme_changed = page.apply_theme

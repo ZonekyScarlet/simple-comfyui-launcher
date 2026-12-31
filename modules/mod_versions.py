@@ -146,20 +146,47 @@ def _do_fetch(comfy_dir: Path, git_exe: str) -> dict:
     return {"rc": rc, "out": out}
 
 
-def _fetch_latest_stable_tag(comfy_dir: Path, git_exe: str) -> dict:
-    """拉取远程标签后返回最新稳定版标签（跳过 rc/alpha/beta/pre/dev 预发布标签）。"""
-    fetch_rc, fetch_out = gitops.fetch_all(comfy_dir, timeout=180, git_exe=git_exe)
-    tags = gitops.recent_tags(comfy_dir, 30, git_exe=git_exe)
-    for t in tags:
-        tag = str(t.get("tag") or "")
-        if not tag or re.search(r"(?:rc|alpha|beta|pre|dev)", tag, re.I):
-            continue
-        return {
-            "ok": True, "tag": tag, "ref": str(t.get("ref") or tag),
-            "hash": str(t.get("hash") or ""), "short": str(t.get("short") or ""),
-            "fetch_rc": fetch_rc, "out": fetch_out,
-        }
-    return {"ok": False, "fetch_rc": fetch_rc, "out": fetch_out}
+def _main_branch_name(comfy_dir: Path, git_exe: str) -> str:
+    """主分支名：优先 origin/HEAD 指向的分支，其次本地 master / main；找不到返回空。"""
+    rc, out = gitops.run_git(
+        ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        comfy_dir, timeout=20, git_exe=git_exe,
+    )
+    if rc == 0:
+        lines = [ln.strip() for ln in (out or "").splitlines() if ln.strip()]
+        tail = lines[-1] if lines else ""
+        if "/" in tail:
+            tail = tail.split("/", 1)[1]
+        if tail:
+            return tail
+    names = gitops.branches(comfy_dir, git_exe=git_exe)
+    for cand in ("master", "main"):
+        if cand in names:
+            return cand
+    return ""
+
+
+def _do_update_main(comfy_dir: Path, git_exe: str) -> dict:
+    """切回主分支并 fast-forward 到远程最新；返回 {rc, out, prev, branch}。"""
+    prev = gitops.current_commit(comfy_dir, git_exe=git_exe)
+    branch = _main_branch_name(comfy_dir, git_exe)
+    if not branch:
+        return {"rc": 1, "out": "找不到主分支（master/main）", "prev": prev, "branch": ""}
+    rc, out = gitops.checkout(comfy_dir, branch, git_exe=git_exe)
+    if rc != 0:
+        rc2, out2 = gitops.run_git(
+            ["checkout", "-b", branch, f"origin/{branch}"],
+            comfy_dir, timeout=60, git_exe=git_exe,
+        )
+        if rc2 != 0:
+            return {"rc": 1, "out": out2 or out, "prev": prev, "branch": ""}
+    if gitops.upstream_info(comfy_dir, git_exe=git_exe) is None:
+        gitops.run_git(
+            ["branch", "--set-upstream-to", f"origin/{branch}", branch],
+            comfy_dir, timeout=20, git_exe=git_exe,
+        )
+    rc, out = gitops.pull_ff_only(comfy_dir, timeout=300, git_exe=git_exe)
+    return {"rc": rc, "out": out, "prev": prev, "branch": branch}
 
 
 def _snapshot_guard(cfg: dict, reason: str, work) -> dict:
@@ -359,26 +386,27 @@ def register(app, panel) -> None:
     root = Path(str(d.get("comfyui_root", "") or ""))
     comfy_dir = root / "ComfyUI"
     port = int(d.get("port", 8188) or 8188)
-    pal = branding.palette_for(branding.theme_key(cfg))
     bg = _Bg(panel)
     git_exe = gitops.find_git(cfg)
 
     def _primary_btn(text: str) -> QPushButton:
         b = QPushButton(text)
+        b.setObjectName("CompactPrimary")
         b.setCursor(Qt.PointingHandCursor)
-        b.setStyleSheet(
-            f"background: {pal['primary']}; color: {pal['primary_text']};"
-            " border: none; border-radius: 6px; padding: 7px 16px; font-size: 12px; font-weight: 600;"
-        )
         return b
 
-    # ---------- 顶部：标题 + 四标签 + 刷新列表（强行终止仅在 pip/回滚运行时出现） ----------
+    # ---------- 顶部：标题 + Apple 分段四标签 + 刷新列表（强行终止仅在 pip/回滚运行时出现） ----------
     top_row = QHBoxLayout()
-    top_row.setSpacing(8)
+    top_row.setSpacing(10)
     head = QLabel("版本切换")
     head.setObjectName("PageTitle")
     top_row.addWidget(head)
-    top_row.addSpacing(12)
+    top_row.addSpacing(8)
+    main_seg = QWidget()
+    main_seg.setObjectName("SegmentGroup")
+    main_seg_l = QHBoxLayout(main_seg)
+    main_seg_l.setContentsMargins(3, 3, 3, 3)
+    main_seg_l.setSpacing(2)
     tab_main_kernel = QPushButton("内核")
     tab_main_frontend = QPushButton("前端")
     tab_main_torch = QPushButton("PyTorch 环境")
@@ -387,8 +415,9 @@ def register(app, panel) -> None:
         b.setObjectName("TabButton")
         b.setCheckable(True)
         b.setCursor(Qt.PointingHandCursor)
-        top_row.addWidget(b)
+        main_seg_l.addWidget(b)
     tab_main_kernel.setChecked(True)
+    top_row.addWidget(main_seg)
     top_row.addStretch(1)
     refresh_btn = QPushButton("刷新列表")
     refresh_btn.setCursor(Qt.PointingHandCursor)
@@ -397,6 +426,7 @@ def register(app, panel) -> None:
     snap_btn.setCursor(Qt.PointingHandCursor)
     snap_btn.setToolTip("查看更新前自动保存的环境快照，可一键回滚")
     abort_btn = QPushButton("强行终止")
+    abort_btn.setObjectName("CompactStopButton")
     abort_btn.setCursor(Qt.PointingHandCursor)
     abort_btn.setToolTip("终止正在进行的安装任务")
     abort_btn.setEnabled(False)
@@ -445,7 +475,7 @@ def register(app, panel) -> None:
     btn_row = QHBoxLayout()
     btn_row.setSpacing(10)
     update_btn = _primary_btn("更 新")
-    update_btn.setToolTip("只更新到最新稳定版；开发版请在下方「开发版」标签中手动选择最新提交切换")
+    update_btn.setToolTip("切回主分支（master）并更新到最新；不会停留在稳定版 tag 或单独提交状态")
     switch_btn = _primary_btn("切换到所选提交")
     switch_btn.setToolTip("切换 ComfyUI 到提交历史中选中的版本")
     refresh_remote_btn = _primary_btn("拉取最新的版本")
@@ -464,7 +494,12 @@ def register(app, panel) -> None:
     cv.setSpacing(10)
 
     top = QHBoxLayout()
-    top.setSpacing(8)
+    top.setSpacing(10)
+    k_seg = QWidget()
+    k_seg.setObjectName("SegmentGroup")
+    k_seg_l = QHBoxLayout(k_seg)
+    k_seg_l.setContentsMargins(3, 3, 3, 3)
+    k_seg_l.setSpacing(2)
     tab_stable = QPushButton("稳定版")
     tab_stable.setObjectName("TabButton")
     tab_stable.setCheckable(True)
@@ -474,9 +509,10 @@ def register(app, panel) -> None:
     tab_dev.setObjectName("TabButton")
     tab_dev.setCheckable(True)
     tab_dev.setCursor(Qt.PointingHandCursor)
-    top.addWidget(tab_stable)
-    top.addWidget(tab_dev)
-    top.addSpacing(6)
+    k_seg_l.addWidget(tab_stable)
+    k_seg_l.addWidget(tab_dev)
+    top.addWidget(k_seg)
+    top.addSpacing(4)
     tab_hint = QLabel("")
     tab_hint.setObjectName("Muted")
     top.addWidget(tab_hint)
@@ -750,7 +786,7 @@ def register(app, panel) -> None:
                     f = cell.font()
                     f.setBold(True)
                     cell.setFont(f)
-                    cell.setForeground(QColor(pal["primary"]))
+                    cell.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
                     cell.setToolTip("当前所在版本")
                 if c == 3:
                     cell.setToolTip(content)
@@ -801,7 +837,7 @@ def register(app, panel) -> None:
                 f = c1.font()
                 f.setBold(True)
                 c1.setFont(f)
-                c1.setForeground(QColor(pal["primary"]))
+                c1.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
             fe_table.setItem(r, 0, c0)
             fe_table.setItem(r, 1, c1)
         fe_table.blockSignals(False)
@@ -839,7 +875,7 @@ def register(app, panel) -> None:
                     f = c.font()
                     f.setBold(True)
                     c.setFont(f)
-                    c.setForeground(QColor(pal["primary"]))
+                    c.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
                 c0.setToolTip("当前正在使用的环境")
             to_table.setItem(i, 0, c0)
             to_table.setItem(i, 1, c1)
@@ -933,7 +969,7 @@ def register(app, panel) -> None:
             if up is None:
                 rows["upstream"].setText("未关联远程分支，暂时无法比较更新")
             elif up.get("behind", 0) > 0:
-                rows["upstream"].setText(f"落后远程 {up['behind']} 个提交，可点「拉取最新」")
+                rows["upstream"].setText(f"落后远程 {up['behind']} 个提交，可点「更 新」")
             elif up.get("ahead", 0) > 0:
                 rows["upstream"].setText(f"本地比远程多 {up['ahead']} 个提交")
             else:
@@ -1489,50 +1525,59 @@ def register(app, panel) -> None:
             )
             _load_info(notice="检查更新失败，请重试或请助手处理")
 
-    def _on_update_stable() -> None:
+    def _on_update() -> None:
         if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
             return
         if not ui.confirm(
-            panel, "更新到最新稳定版",
-            "确定把 ComfyUI 内核更新到最新稳定版吗？\n\n"
-            "只会更新到官方最新稳定版，不会自动更新到开发版。\n"
-            "如需开发版，请在下方切到「开发版」标签，手动选中最新提交后点「切换到所选提交」。\n\n"
-            "切换前会自动保存保护快照；操作前请先停止 ComfyUI（不影响模型和工作流）。",
+            panel, "更新内核",
+            "确定把 ComfyUI 内核更新到最新吗？\n\n"
+            "会自动切回主分支（master）并把内核更新到最新；\n"
+            "即使之前停在稳定版 tag 或单独提交状态，也会回到主分支。\n\n"
+            "更新前会自动保存保护快照；操作前请先停止 ComfyUI（不影响模型和工作流）。",
         ):
             return
         st["busy"] = True
-        _set_status("正在获取最新稳定版信息…")
+        _set_status("正在切回主分支并更新，请稍候…")
         _apply_enabled()
-
-        def _after_find(res: dict) -> None:
-            st["busy"] = False
-            if not isinstance(res, dict) or not res.get("ok"):
-                _apply_enabled()
-                _set_status("获取稳定版信息失败")
-                QMessageBox.warning(
-                    panel, "更新失败",
-                    "获取最新稳定版失败，可能是网络问题或远程暂无可用版本标签。\n"
-                    "请稍后重试；若一直失败，可请助手协助处理。",
-                )
-                return
-            tag = str(res.get("tag") or "")
-            ref = str(res.get("ref") or tag)
-            head_hash = str(st["head"].get("hash") or "")
-            item_hash = str(res.get("hash") or "")
-            if head_hash and item_hash and (
-                head_hash == item_hash or head_hash.startswith(item_hash)
-            ):
-                _apply_enabled()
-                ui.info(panel, "提示", f"当前已经是最新稳定版 {tag}，无需更新。")
-                _load_info(notice=f"当前已是最新稳定版 {tag}")
-                return
-            _run_checkout(ref, f"已更新到最新稳定版 {tag}")
-
         bg.run(
-            lambda: _fetch_latest_stable_tag(comfy_dir, git_exe),
-            _after_find,
-            lambda err: _after_find({"ok": False}),
+            lambda: _snapshot_guard(cfg, "内核更新前保护（回主分支）",
+                                    lambda: _do_update_main(comfy_dir, git_exe)),
+            _after_update,
+            lambda err: _after_update({"rc": 1, "out": "", "prev": "", "branch": ""}),
         )
+
+    def _after_update(res: dict) -> None:
+        if not isinstance(res, dict):
+            res = {"rc": 1, "out": "", "prev": "", "branch": ""}
+        st["busy"] = False
+        prev = str(res.get("prev") or "")
+        if prev:
+            st["prev"] = prev
+        if res.get("rc") == 0:
+            br = str(res.get("branch") or "master")
+            _load_info(notice=f"已切回主分支 {br} 并更新到最新，{_restart_suffix()}")
+            return
+        _apply_enabled()
+        _set_status("更新失败")
+        raw = str(res.get("out") or "")
+        low = raw.lower()
+        if ("local changes" in low or "would be overwritten" in low
+                or "untracked working tree files" in low or "please commit your changes" in low):
+            msg = ("更新失败：当前有未保存的本地修改会被覆盖。\n"
+                   "请先停止 ComfyUI，并让助手协助处理（不要手动删除文件）。")
+        elif "主分支" in raw:
+            msg = "更新失败：内核仓库里没有可用的主分支（master/main），请让助手协助处理。"
+        elif ("not possible to fast-forward" in low or "divergent" in low
+              or "non-fast-forward" in low or "unrelated histories" in low):
+            msg = ("更新失败：本地主分支和远程不一致，无法自动更新。\n"
+                   "请先停止 ComfyUI，并让助手协助处理。")
+        elif ("could not resolve" in low or "unable to access" in low or "network" in low
+              or "timed out" in low or "connection" in low or "failed to connect" in low):
+            msg = "更新失败：网络连接异常，拉取不到最新版本，请稍后重试或请助手处理。"
+        else:
+            msg = "更新失败：可能有本地修改或冲突。请先停止 ComfyUI，并让助手协助处理。"
+        QMessageBox.warning(panel, "更新失败", msg)
+        _load_info(notice="更新失败，请重试或请助手处理")
 
     def _on_back_prev() -> None:
         if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
@@ -1564,7 +1609,7 @@ def register(app, panel) -> None:
     prev_page_btn.clicked.connect(lambda: _on_page(-1))
     next_page_btn.clicked.connect(lambda: _on_page(1))
     refresh_remote_btn.clicked.connect(_on_fetch)
-    update_btn.clicked.connect(_on_update_stable)
+    update_btn.clicked.connect(_on_update)
     switch_btn.clicked.connect(_on_switch_selected)
     back_prev_btn.clicked.connect(_on_back_prev)
     table.itemSelectionChanged.connect(lambda: _on_select_row())
@@ -1619,6 +1664,22 @@ def register(app, panel) -> None:
     pip_timer = QTimer(panel)
     pip_timer.timeout.connect(_tick_pip)
     pip_timer.start(150)
+
+    def _on_theme_changed() -> None:
+        if st["is_repo"]:
+            _render_table()
+        if fe["loaded"]:
+            _fe_render()
+        if to["loaded"]:
+            _to_render()
+        fn = getattr(accel_page, "_on_theme_changed", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+
+    panel._on_theme_changed = _on_theme_changed
 
     _apply_enabled()
     plugin.on_first_show(panel, _load_info)

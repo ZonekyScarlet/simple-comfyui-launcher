@@ -56,6 +56,7 @@ class UpdateDialog(QDialog):
         row.addWidget(ver)
         row.addStretch(1)
         self.btn = QPushButton("检查更新")
+        self.btn.setObjectName("CompactPrimary")
         self.btn.setCursor(Qt.PointingHandCursor)
         self.btn.clicked.connect(self._on_click)
         row.addWidget(self.btn)
@@ -138,6 +139,12 @@ class UpdateDialog(QDialog):
             self._after_check,
             lambda e: self._after_check({"error": str(e)}),
         )
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        from core import branding
+
+        branding.apply_titlebar(self, self.cfg)
 
     def _style_bar(self) -> None:
         from core import branding

@@ -60,27 +60,160 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-# 启动画面脚本注入 set_progress 进度条 RPC（供 core/splash.py 驱动）
+# 启动画面脚本注入 Apple 风格 60fps 动画（淡入淡出、圆角进度条缓动、流光扫光、呼吸加载点与动态文案 RPC）
 import PyInstaller.building.splash_templates as _splash_tpl
 
 _orig_build_script = _splash_tpl.build_script
 
-_PROGRESS_IPC = '''        # set_progress command
+_ANIM_IPC = '''        # set_progress command
         if {[string match "set_progress*" $cmd]} {
             set first [expr {[string first "(" $cmd] + 1}]
             set last [expr {[string last ")" $cmd] - 1}]
             set_progress [string range $cmd $first $last]
         }
+        # set_text command
+        if {[string match "set_text*" $cmd]} {
+            set first [expr {[string first "(" $cmd] + 1}]
+            set last [expr {[string last ")" $cmd] - 1}]
+            set_text [string range $cmd $first $last]
+        }
+        # fade_close command
+        if {[string match "fade_close*" $cmd]} {
+            start_fade_close
+        }
 '''
 
-_PROGRESS_PROCS = r'''
+_ANIM_PROCS = r'''
+set ::_cur_pct 0.0
+set ::_target_pct 0.0
+set ::_py_connected 0
+set ::_tick 0
+set ::_alpha 0.0
+set ::_closing 0
+
+catch { wm attributes . -alpha 0.0 }
+
+.root.canvas create text 240 206 -text "正在启动工作环境…" \
+    -fill #98989d -font {{Microsoft YaHei UI} 9} -tags status_lbl
+
+# 胶囊圆角进度条（左圆帽 + 中段矩形 + 右圆帽 + 扫光高光）
+.root.canvas create oval 90 226 90 232 -fill #0a84ff -outline {} -tags bar_cap_l
+.root.canvas create rectangle 90 226 90 232 -fill #0a84ff -outline {} -tags bar_body
+.root.canvas create oval 90 226 90 232 -fill #0a84ff -outline {} -tags bar_cap_r
+.root.canvas create rectangle 90 226 90 232 -fill #66b8ff -outline {} -tags bar_shimmer
+
+# 底部三颗呼吸脉冲加载点
+.root.canvas create oval 225 247 230 252 -fill #3a3a40 -outline {} -tags dot_0
+.root.canvas create oval 237 247 242 252 -fill #3a3a40 -outline {} -tags dot_1
+.root.canvas create oval 249 247 254 252 -fill #3a3a40 -outline {} -tags dot_2
+
+proc _lerp_color {r1 g1 b1 r2 g2 b2 t} {
+    if {$t < 0.0} { set t 0.0 }
+    if {$t > 1.0} { set t 1.0 }
+    set r [expr {int($r1 + ($r2 - $r1) * $t)}]
+    set g [expr {int($g1 + ($g2 - $g1) * $t)}]
+    set b [expr {int($b1 + ($b2 - $b1) * $t)}]
+    return [format "#%02x%02x%02x" $r $g $b]
+}
+
 proc set_progress {pct} {
     if {![string is double -strict $pct]} { return }
-    if {$pct < 0} { set pct 0 }
-    if {$pct > 100} { set pct 100 }
-    .root.canvas coords progress_bar 90 212 [expr {90 + 3.0 * $pct}] 220
+    if {$pct < 0.0} { set pct 0.0 }
+    if {$pct > 100.0} { set pct 100.0 }
+    set ::_py_connected 1
+    if {$pct > $::_target_pct} {
+        set ::_target_pct [expr {double($pct)}]
+    }
 }
-.root.canvas create rectangle 90 212 90 220 -fill #00b783 -outline {} -tags progress_bar
+
+proc set_text {txt} {
+    catch { .root.canvas itemconfigure status_lbl -text $txt }
+}
+
+proc start_fade_close {} {
+    set ::_target_pct 100.0
+    set ::_closing 1
+}
+
+proc _draw_bar {pct} {
+    set x0 90.0
+    set y0 226.0
+    set y1 232.0
+    set w [expr {3.0 * $pct}]
+    if {$w < 1.0} {
+        .root.canvas coords bar_cap_l 0 0 0 0
+        .root.canvas coords bar_body 0 0 0 0
+        .root.canvas coords bar_cap_r 0 0 0 0
+        .root.canvas coords bar_shimmer 0 0 0 0
+        return
+    }
+    set rx [expr {$x0 + $w}]
+    if {$w < 6.0} {
+        .root.canvas coords bar_cap_l $x0 $y0 $rx $y1
+        .root.canvas coords bar_body 0 0 0 0
+        .root.canvas coords bar_cap_r 0 0 0 0
+        .root.canvas coords bar_shimmer 0 0 0 0
+        return
+    }
+    .root.canvas coords bar_cap_l $x0 $y0 [expr {$x0 + 6.0}] $y1
+    .root.canvas coords bar_body [expr {$x0 + 3.0}] $y0 [expr {$rx - 3.0}] $y1
+    .root.canvas coords bar_cap_r [expr {$rx - 6.0}] $y0 $rx $y1
+
+    # 扫光流光条在已填充范围内循环滑过
+    set phase [expr {fmod($::_tick * 3.8, 360.0) - 48.0}]
+    set sx0 [expr {$x0 + $phase}]
+    set sx1 [expr {$sx0 + 44.0}]
+    set lo [expr {$x0 + 3.0}]
+    set hi [expr {$rx - 3.0}]
+    if {$sx0 < $lo} { set sx0 $lo }
+    if {$sx1 > $hi} { set sx1 $hi }
+    if {$sx1 > $sx0 + 2.0} {
+        .root.canvas coords bar_shimmer $sx0 [expr {$y0 + 1.0}] $sx1 [expr {$y1 - 1.0}]
+    } else {
+        .root.canvas coords bar_shimmer 0 0 0 0
+    }
+}
+
+proc _anim_tick {} {
+    incr ::_tick
+    if {$::_closing} {
+        set ::_cur_pct [expr {$::_cur_pct + (100.0 - $::_cur_pct) * 0.35}]
+        _draw_bar $::_cur_pct
+        set ::_alpha [expr {$::_alpha - 0.11}]
+        if {$::_alpha <= 0.02} {
+            catch { wm attributes . -alpha 0.0 }
+            exit
+        }
+        catch { wm attributes . -alpha $::_alpha }
+        after 16 _anim_tick
+        return
+    }
+
+    if {$::_alpha < 1.0} {
+        set ::_alpha [expr {$::_alpha + 0.10}]
+        if {$::_alpha > 1.0} { set ::_alpha 1.0 }
+        catch { wm attributes . -alpha $::_alpha }
+    }
+
+    # 解压阶段（Python 尚未连接 IPC）缓慢爬升至 28%，保持灵动反馈
+    if {!$::_py_connected && $::_target_pct < 28.0} {
+        set ::_target_pct [expr {$::_target_pct + (28.0 - $::_target_pct) * 0.022}]
+    }
+
+    set ::_cur_pct [expr {$::_cur_pct + ($::_target_pct - $::_cur_pct) * 0.16}]
+    _draw_bar $::_cur_pct
+
+    # 三颗脉冲呼吸加载点
+    for {set i 0} {$i < 3} {incr i} {
+        set s [expr {(sin($::_tick * 0.14 - $i * 0.85) + 1.0) * 0.5}]
+        set col [_lerp_color 58 58 64 10 132 255 $s]
+        .root.canvas itemconfigure dot_$i -fill $col
+    }
+
+    after 16 _anim_tick
+}
+
+after 16 _anim_tick
 '''
 
 
@@ -88,8 +221,13 @@ def _build_script_with_progress(text_options=None, always_on_top=False):
     script = _orig_build_script(text_options=text_options, always_on_top=always_on_top)
     marker = "        # Implement other procedures here"
     if marker in script:
-        script = script.replace(marker, _PROGRESS_IPC + marker)
-    script += _PROGRESS_PROCS
+        script = script.replace(marker, _ANIM_IPC + marker)
+    # 若正在执行淡出动画，EOF 断开连接时不立即硬切退出，交由淡出动画收尾
+    eof_old = "        chan close $channel\n        exit"
+    eof_new = "        chan close $channel\n        if {!$::_closing} { exit }"
+    if eof_old in script:
+        script = script.replace(eof_old, eof_new)
+    script += _ANIM_PROCS
     return script
 
 

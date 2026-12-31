@@ -5,8 +5,8 @@
     "product_name": "ComfyUI 启动器",
     "logo": "assets/logo.png",
     "icon": "assets/icon.ico",
-    "primary_color": "#00b783",
-    "accent_color": "#5acbb1",
+    "primary_color": "#007aff",
+    "accent_color": "#0a84ff",
     "dark_mode": true,
     "splash_text": "正在启动工作环境…"
   },

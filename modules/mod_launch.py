@@ -1,4 +1,4 @@
-"""启动控制（首页）：小珠光风格布局，保留邢帅教育品牌绿。"""
+"""启动控制（首页）：Apple 极简风布局与实时资源监测。"""
 from __future__ import annotations
 
 import os
@@ -35,13 +35,14 @@ _STATUS_TEXT = {
     "stopping": "正在停止…",
     "error": "启动失败",
 }
-_STATUS_COLOR = {
-    "stopped": "#00b783",
-    "starting": "#e1921b",
-    "running": "#00b783",
-    "stopping": "#e1921b",
-    "error": "#eb5144",
-}
+def _status_color(st: str, pal: dict[str, str]) -> str:
+    return {
+        "stopped": pal.get("success", pal["primary"]),
+        "starting": pal.get("warning", "#ff9500"),
+        "running": pal.get("success", pal["primary"]),
+        "stopping": pal.get("warning", "#ff9500"),
+        "error": pal.get("danger", "#ff3b30"),
+    }.get(st, pal.get("muted", "#8e8e93"))
 
 
 def warn_port_occupied(parent, port: int) -> None:
@@ -53,19 +54,23 @@ def warn_port_occupied(parent, port: int) -> None:
 
 
 class _GradientTitle(QLabel):
-    """渐变品牌大标题，颜色随主题调色板变化。"""
+    """Apple 风格大字标题，颜色随主题调色板实时更新。"""
 
     def __init__(self, text: str, c1: str, c2: str, parent=None):
         super().__init__(text, parent)
         self._c1, self._c2 = c1, c2
-        self.setFixedHeight(64)
+        self.setFixedHeight(56)
         self.setStyleSheet("background: transparent; border: none;")
+
+    def set_colors(self, c1: str, c2: str) -> None:
+        self._c1, self._c2 = c1, c2
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         f = self.font()
-        f.setPixelSize(46)
+        f.setPixelSize(38)
         f.setBold(True)
         p.setFont(f)
         grad = QLinearGradient(0, 0, self.width(), self.height())
@@ -84,19 +89,23 @@ def register(app, panel) -> None:
     d = cfg.get("defaults", {})
     root = Path(d.get("comfyui_root", ""))
     port = int(d.get("port", 8188))
-    pal = branding.palette_for(branding.theme_key(cfg))
+    pal_box = [branding.palette_for(branding.theme_key(cfg))]
 
-    # ---------- 顶部横幅：大标题 + 右侧资源面板 ----------
+    # ---------- 顶部横幅：Apple 大标题 + 右侧资源面板 ----------
     hero = QFrame()
     hero.setObjectName("HeroBanner")
-    hero.setFixedHeight(170)
+    hero.setFixedHeight(168)
     hl = QHBoxLayout(hero)
-    hl.setContentsMargins(28, 20, 24, 20)
+    hl.setContentsMargins(28, 22, 26, 22)
     hl.setSpacing(20)
 
     left = QVBoxLayout()
-    left.setSpacing(10)
-    left.addWidget(_GradientTitle("ComfyUI启动器", pal["hero_title"], pal["primary"]))
+    left.setSpacing(6)
+    hero_title = _GradientTitle("ComfyUI 启动器", pal_box[0]["hero_title"], pal_box[0]["text"])
+    left.addWidget(hero_title)
+    hero_sub = QLabel("简洁专注的 ComfyUI 本地创作工作台")
+    hero_sub.setObjectName("HeroSub")
+    left.addWidget(hero_sub)
     left.addStretch(1)
     hl.addLayout(left, 1)
 
@@ -133,10 +142,14 @@ def register(app, panel) -> None:
     for _b in (cpu_bar, mem_bar, gpu_bar, temp_bar):
         _b.setValue(0)
 
+    bar_pcts: dict[QProgressBar, float] = {}
+
     def _style_bar(bar: QProgressBar, pct: float) -> None:
-        color = "#e1921b" if pct >= 85 else pal["primary"]
+        bar_pcts[bar] = pct
+        cur_pal = pal_box[0]
+        color = cur_pal.get("warning", "#ff9500") if pct >= 85 else cur_pal["primary"]
         bar.setStyleSheet(
-            f"QProgressBar#ResBar {{ background: {pal['bar_bg']}; border: none; border-radius: 3px; }}"
+            f"QProgressBar#ResBar {{ background: {cur_pal['bar_bg']}; border: none; border-radius: 3px; }}"
             f"QProgressBar#ResBar::chunk {{ background: {color}; border-radius: 3px; }}"
         )
 
@@ -213,9 +226,9 @@ def register(app, panel) -> None:
     grid.addWidget(path_box, 3, 0, 1, 3, Qt.AlignBottom)
     mid.addLayout(grid, 1)
 
-    # 右下状态卡（普通卡片样式，随页面正常排布）
+    # 右下状态卡（Apple 圆角浮卡样式）
     float_card = QFrame()
-    float_card.setObjectName("Card")
+    float_card.setObjectName("StatusFloat")
     float_card.setMinimumWidth(260)
     float_card.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
     fv = QVBoxLayout(float_card)
@@ -529,7 +542,7 @@ def register(app, panel) -> None:
         st = app.proc.state
         cur_port = int(cfg.get("defaults", {}).get("port", 8188) or 8188)
         addr.setText(f"http://127.0.0.1:{cur_port}")
-        dot.setStyleSheet(f"background-color: {_STATUS_COLOR.get(st, '#5a6774')}; border-radius: 5px;")
+        dot.setStyleSheet(f"background-color: {_status_color(st, pal_box[0])}; border-radius: 5px;")
         st_label.setText(_STATUS_TEXT.get(st, str(st)))
         if st == "running":
             hint.setText(f"已就绪，可打开 http://127.0.0.1:{cur_port} 使用")
@@ -557,6 +570,15 @@ def register(app, panel) -> None:
                 torch_text = t + cu
                 torch_done["v"] = True
                 _update_summary()
+
+    def _on_theme_changed() -> None:
+        pal_box[0] = branding.palette_for(branding.theme_key(cfg))
+        hero_title.set_colors(pal_box[0]["hero_title"], pal_box[0]["text"])
+        for bar, pct in list(bar_pcts.items()):
+            _style_bar(bar, pct)
+        dot.setStyleSheet(f"background-color: {_status_color(app.proc.state, pal_box[0])}; border-radius: 5px;")
+
+    panel._on_theme_changed = _on_theme_changed
 
     timer = QTimer(panel)
     timer.timeout.connect(refresh)

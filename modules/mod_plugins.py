@@ -40,10 +40,10 @@ TITLE = "插件管理"
 ORDER = 2
 
 _TONE_COLOR = {
-    "ok": "#00b783",
-    "warn": "#e1921b",
-    "info": "#5acbb1",
-    "muted": "#8794a5",
+    "ok": "#34c759",
+    "warn": "#ff9500",
+    "info": "#007aff",
+    "muted": "#8e8e93",
 }
 
 
@@ -344,11 +344,8 @@ def register(app, panel) -> None:
     check_btn = QPushButton("检查更新")
     check_btn.setToolTip("读取各插件远端分支的最新日期，可更新项会排到前面")
     update_all_btn = QPushButton("更新全部")
+    update_all_btn.setObjectName("CompactPrimary")
     update_all_btn.setToolTip("更新所有有更新的 git 插件（不会改动模型和工作流）")
-    update_all_btn.setStyleSheet(
-        f"background: {pal['primary']}; color: {pal['primary_text']};"
-        " border: none; border-radius: 6px; padding: 6px 14px; font-size: 12px; font-weight: 600;"
-    )
     for b in (refresh_btn, install_btn, check_btn, update_all_btn):
         b.setCursor(Qt.PointingHandCursor)
         titlebar.addWidget(b)
@@ -357,13 +354,15 @@ def register(app, panel) -> None:
     # ---------- 2. 四张统计卡 ----------
     stat_row = QHBoxLayout()
     stat_row.setSpacing(12)
+    stat_style_refs: list[tuple[QLabel, QLabel, str]] = []
 
-    def _stat_card(label: str, accent: str) -> QLabel:
+    def _stat_card(label: str, color_key: str) -> QLabel:
+        accent = pal.get(color_key, pal["primary"])
         card = QFrame()
         card.setObjectName("PluginStatCard")
         v = QVBoxLayout(card)
-        v.setContentsMargins(14, 10, 14, 10)
-        v.setSpacing(2)
+        v.setContentsMargins(16, 12, 16, 12)
+        v.setSpacing(3)
         top = QHBoxLayout()
         top.setSpacing(8)
         dot = QLabel()
@@ -377,25 +376,26 @@ def register(app, panel) -> None:
         v.addLayout(top)
         val = QLabel("0")
         val.setObjectName("PluginStatValue")
-        val.setStyleSheet(f"color: {accent}; font-size: 22px; font-weight: 700;")
+        val.setStyleSheet(f"color: {accent}; font-size: 23px; font-weight: 700;")
         v.addWidget(val)
         stat_row.addWidget(card, 1)
+        stat_style_refs.append((dot, val, color_key))
         return val
 
-    stat_total = _stat_card("插件总数", pal["primary"])
-    stat_outdated = _stat_card("可更新", "#e1921b")
-    stat_enabled = _stat_card("已启用", "#00b783")
-    stat_disabled = _stat_card("已禁用", pal["muted"])
+    stat_total = _stat_card("插件总数", "primary")
+    stat_outdated = _stat_card("可更新", "warning")
+    stat_enabled = _stat_card("已启用", "success")
+    stat_disabled = _stat_card("已禁用", "muted")
     lay.addLayout(stat_row)
 
-    # ---------- 3. 筛选栏：Tab + 搜索 ----------
+    # ---------- 3. 筛选栏：Apple 分段控制器 + 搜索 ----------
     filter_row = QHBoxLayout()
     filter_row.setSpacing(12)
     tab_container = QWidget()
     tab_container.setObjectName("PluginFilterTabs")
     tab_l = QHBoxLayout(tab_container)
-    tab_l.setContentsMargins(5, 5, 5, 5)
-    tab_l.setSpacing(4)
+    tab_l.setContentsMargins(4, 4, 4, 4)
+    tab_l.setSpacing(3)
     tab_btns: dict[str, QPushButton] = {}
     tab_icon_keys = {
         "all": "all", "git": "git", "local": "local",
@@ -403,8 +403,11 @@ def register(app, panel) -> None:
     }
 
     def _sync_tab_icons() -> None:
+        cur_pal = branding.palette_for(branding.theme_key(cfg))
+        active_fg = cur_pal.get("segment_active_text", cur_pal["text"])
+        idle_fg = cur_pal["muted"]
         for k, b in tab_btns.items():
-            color = pal["primary_text"] if b.isChecked() else pal["muted"]
+            color = active_fg if b.isChecked() else idle_fg
             b.setIcon(branding.filter_icon(tab_icon_keys[k], color))
 
     for key, label in (
@@ -448,10 +451,7 @@ def register(app, panel) -> None:
     ab_label = QLabel("已选中")
     ab_label.setObjectName("Muted")
     ab_count = QLabel("0")
-    ab_count.setStyleSheet(
-        f"background: {pal['primary']}; color: {pal['primary_text']};"
-        " border-radius: 8px; padding: 2px 10px; font-size: 12px; font-weight: 600;"
-    )
+    ab_count.setObjectName("CountPill")
     upd_sel_btn = QPushButton("更新选中")
     ena_sel_btn = QPushButton("启用选中")
     dis_sel_btn = QPushButton("禁用选中")
@@ -663,23 +663,24 @@ def register(app, panel) -> None:
                 table.setCellWidget(row_i, 1, holder)
                 st["row_btns"].extend(acts)
 
+            cur_pal = branding.palette_for(branding.theme_key(cfg))
             c1 = QTableWidgetItem(r["name"])
             f = c1.font()
             f.setBold(True)
             c1.setFont(f)
             if r["disabled"]:
-                c1.setForeground(QColor(pal["muted"]))
+                c1.setForeground(QColor(cur_pal["muted"]))
             c1.setToolTip(f"{r['status']}\n{r['path']}")
             table.setItem(row_i, 2, c1)
 
             if not r["is_git"]:
-                badge, badge_color = "未检查", pal["muted"]
+                badge, badge_color = "未检查", cur_pal["muted"]
             elif r.get("behind", 0) > 0:
-                badge, badge_color = "有更新", "#e1921b"
+                badge, badge_color = "有更新", cur_pal.get("warning", "#ff9500")
             elif r.get("behind", 0) == 0 and r.get("upstream"):
-                badge, badge_color = "已是最新", "#00b783"
+                badge, badge_color = "已是最新", cur_pal.get("success", "#34c759")
             else:
-                badge, badge_color = "未检查", pal["muted"]
+                badge, badge_color = "未检查", cur_pal["muted"]
             c2 = QTableWidgetItem(badge)
             c2.setForeground(QColor(badge_color))
             c2.setToolTip(r["status"])
@@ -1062,6 +1063,18 @@ def register(app, panel) -> None:
                 f"「{name}」安装失败。请检查网络是否正常、仓库地址是否正确；\n也可能是国内网络访问较慢，可稍后重试或请助手协助处理。",
             )
             _rescan(notice=f"{name} 安装失败，请让助手处理")
+
+    def _on_theme_changed() -> None:
+        cur_pal = branding.palette_for(branding.theme_key(cfg))
+        for dot, val, key in stat_style_refs:
+            accent = cur_pal.get(key, cur_pal["primary"])
+            dot.setStyleSheet(f"background: {accent}; border-radius: 4px;")
+            val.setStyleSheet(f"color: {accent}; font-size: 23px; font-weight: 700;")
+        _sync_tab_icons()
+        if st["rows"]:
+            _render_filtered()
+
+    panel._on_theme_changed = _on_theme_changed
 
     # ---------- 信号与首次加载 ----------
     refresh_btn.clicked.connect(lambda: _rescan(notice="就绪"))

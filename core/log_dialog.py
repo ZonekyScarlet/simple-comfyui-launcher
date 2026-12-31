@@ -301,20 +301,30 @@ class LogDialog(QDialog):
         self.view.setReadOnly(True)
         self.view.setLineWrapMode(QPlainTextEdit.NoWrap)
         pal = {
-            "input_bg": "#0b0e12",
-            "input_text": "#e6ebf1",
-            "card_border": "#2a3440",
+            "input_bg": "#1f1f22",
+            "input_text": "#f5f5f7",
+            "card_border": "#3a3a3d",
+            "primary": "#0a84ff",
+            "success": "#30d158",
+            "bar_bg": "#3a3a3e",
         }
         try:
             from core import branding
             p = branding.palette_for(branding.theme_key(self.cfg))
-            pal = {"input_bg": p["input_bg"], "input_text": p["input_text"], "card_border": p["card_border"]}
+            pal = {
+                "input_bg": p["input_bg"],
+                "input_text": p["input_text"],
+                "card_border": p["card_border"],
+                "primary": p["primary"],
+                "success": p.get("success", p["primary"]),
+                "bar_bg": p.get("bar_bg", "#3a3a3e"),
+            }
         except Exception:  # noqa: BLE001
             pass
         self.view.setStyleSheet(
             f"QPlainTextEdit {{ background: {pal['input_bg']}; color: {pal['input_text']}; "
-            f"border: 1px solid {pal['card_border']}; border-radius: 6px; padding: 8px; "
-            f"selection-background-color: {pal['input_text']}; selection-color: {pal['input_bg']}; }}"
+            f"border: 1px solid {pal['card_border']}; border-radius: 10px; padding: 10px; "
+            f"selection-background-color: {pal['primary']}; selection-color: #ffffff; }}"
         )
         font = QFont("Consolas")
         self.view.setFont(font)
@@ -341,10 +351,10 @@ class LogDialog(QDialog):
             bar.setRange(0, 100)
             bar.setValue(0)
             bar.setTextVisible(False)
-            bar.setFixedHeight(10)
+            bar.setFixedHeight(6)
             bar.setStyleSheet(
-                f"QProgressBar {{ background: rgba(128,128,128,60); border: none; border-radius: 5px; }}"
-                f"QProgressBar::chunk {{ background: {color}; border-radius: 5px; }}"
+                f"QProgressBar {{ background: {pal['bar_bg']}; border: none; border-radius: 3px; }}"
+                f"QProgressBar::chunk {{ background: {color}; border-radius: 3px; }}"
             )
             val = QLabel("")
             val.setObjectName("Muted")
@@ -356,8 +366,8 @@ class LogDialog(QDialog):
             bv.addLayout(row)
             return bar, val
 
-        self.dl_bar, self.dl_val = _bar_row("模型下载", "#3b82c4")
-        self.gen_bar, self.gen_val = _bar_row("生成进度", "#00b783")
+        self.dl_bar, self.dl_val = _bar_row("模型下载", pal["primary"])
+        self.gen_bar, self.gen_val = _bar_row("生成进度", pal["success"])
         bars.setVisible(False)
         self._bars_widget = bars
         lay.addWidget(bars)
@@ -381,6 +391,15 @@ class LogDialog(QDialog):
         self._timer.start(500)
 
         self._load_log()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        try:
+            from core import branding
+
+            branding.apply_titlebar(self, self.cfg)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _toggle_pin(self, checked: bool) -> None:
         """置顶开关：WindowStaysOnTopHint 需要重新 show 才能生效/撤销。"""
