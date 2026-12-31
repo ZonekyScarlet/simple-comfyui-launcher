@@ -1,11 +1,11 @@
-"""图库：视图侧栏、详情窗（图片/视频/音频解码预览）、多选回收站与双视频对比。"""
+"""图库：视图侧栏、详情窗（图片预览与视频/音频信息管理）、多选永久删除与图片对比。"""
 from __future__ import annotations
 
-import ctypes
 import hashlib
 import json
 import os
 import shutil
+import stat
 import time
 from collections import deque
 from pathlib import Path
@@ -35,11 +35,9 @@ from PySide6.QtGui import (
     QPolygonF,
     QShortcut,
 )
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -68,7 +66,7 @@ from PySide6.QtWidgets import (
 
 from core import branding, config, gallery_index, plugin, ui
 from core.bg import Bg
-from core.media import AudioWaveformJob, MediaThumbQueue, fmt_ms
+from core.media import MediaThumbQueue, fmt_ms, shell_video_thumbnail
 
 TITLE = "图库"
 ORDER = 10
@@ -89,39 +87,22 @@ _KINDS = [("全部类型", "all"), ("图片", "image"), ("视频", "video"), ("�
 _VIEWS = [("全部输出", "all"), ("我的收藏", "favorite"), ("含工作流", "workflow")]
 
 
-class _SHFILEOPSTRUCTW(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", ctypes.c_void_p),
-        ("wFunc", ctypes.c_uint),
-        ("pFrom", ctypes.c_wchar_p),
-        ("pTo", ctypes.c_wchar_p),
-        ("fFlags", ctypes.c_ushort),
-        ("fAnyOperationsAborted", ctypes.c_int),
-        ("hNameMappings", ctypes.c_void_p),
-        ("lpszProgressTitle", ctypes.c_wchar_p),
-    ]
-
-
-def move_paths_to_recycle_bin(paths: list[str]) -> list[str]:
-    """批量移入 Windows 系统回收站，返回实际已从原位置移除的路径。"""
-    todo = list(dict.fromkeys(str(Path(p)) for p in paths if Path(p).exists()))
-    if not todo:
-        return list(dict.fromkeys(paths))
-    if os.name == "nt":
+def delete_paths_permanently(paths: list[str]) -> list[str]:
+    """直接永久删除文件（不移入回收站、不保留备份），返回已删除的路径。"""
+    done: list[str] = []
+    for p in dict.fromkeys(str(Path(p)) for p in paths if p):
         try:
-            op = _SHFILEOPSTRUCTW()
-            op.wFunc = 3  # FO_DELETE
-            op.pFrom = "\0".join(str(Path(p).resolve()) for p in todo) + "\0"
-            op.fFlags = 0x0054  # FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO
-            ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-        except Exception:  # noqa: BLE001
-            pass
-    return [p for p in paths if not Path(p).exists()]
-
-
-def move_to_recycle_bin(path: str) -> bool:
-    """Windows 系统回收站（FO_DELETE + FOF_ALLOWUNDO），不进回收站则不视为成功。"""
-    return bool(move_paths_to_recycle_bin([path]))
+            if Path(p).exists() or Path(p).is_symlink():
+                try:
+                    os.chmod(p, stat.S_IWRITE)
+                except OSError:
+                    pass
+                os.unlink(p)
+            if not Path(p).exists() and not Path(p).is_symlink():
+                done.append(p)
+        except OSError:
+            continue
+    return done
 
 
 def _fmt_size(n: int) -> str:
@@ -187,7 +168,7 @@ class _Canvas(QGraphicsView):
 
 
 class _MediaCanvas(QWidget):
-    """视频帧 / 音频波形画布：等比居中绘制，无画面时显示占位文字。"""
+    """视频封面 / 占位画布：等比居中绘制，无画面时显示占位文字。"""
 
     def __init__(self, bg: str, muted: str):
         super().__init__()
@@ -224,7 +205,7 @@ class _MediaCanvas(QWidget):
 
 
 class _DetailDialog(QDialog):
-    """非模态详情窗：图片缩放/视频音频播放，←/→ 切换，F 收藏，Delete 回收站，Esc 关闭。"""
+    """非模态详情窗：图片缩放/视频音频播放，←/→ 切换，F 收藏，Delete 删除文件，Esc 关闭。"""
 
     def __init__(self, page: _GalleryPage, paths: list[str], index: int):
         super().__init__(page.panel)
@@ -246,15 +227,15 @@ class _DetailDialog(QDialog):
         bar = QHBoxLayout()
         self.counter_lbl = ui.muted("")
         hint_lbl = ui.muted("← / → 键切换图片")
-        fit_btn = QPushButton("适应窗口")
-        ext_btn = QPushButton("外部打开")
-        fit_btn.clicked.connect(lambda: self.canvas.fit_image())
-        ext_btn.clicked.connect(self._open_external)
+        self.fit_btn = QPushButton("适应窗口")
+        self.ext_btn = QPushButton("外部打开")
+        self.fit_btn.clicked.connect(lambda: self.canvas.fit_image())
+        self.ext_btn.clicked.connect(self._open_external)
         bar.addWidget(self.counter_lbl)
         bar.addWidget(hint_lbl)
         bar.addStretch(1)
-        bar.addWidget(fit_btn)
-        bar.addWidget(ext_btn)
+        bar.addWidget(self.fit_btn)
+        bar.addWidget(self.ext_btn)
         left.addLayout(bar)
         self.canvas = _Canvas()
         self.canvas.setStyleSheet(f"background: {self.page.pal['input_bg']}; border: none;")
@@ -263,37 +244,19 @@ class _DetailDialog(QDialog):
         self.media_canvas.hide()
         left.addWidget(self.media_canvas, 1)
 
-        self.media_bar = QWidget()
-        mb = QHBoxLayout(self.media_bar)
-        mb.setContentsMargins(0, 0, 0, 0)
-        mb.setSpacing(8)
-        self.play_btn = QPushButton("▶ 播放")
-        self.play_btn.setFixedWidth(88)
-        self.play_btn.clicked.connect(self._toggle_play)
-        self.pos_slider = QSlider(Qt.Horizontal)
-        self.pos_slider.setRange(0, 1000)
-        self.pos_slider.sliderPressed.connect(self._begin_seek)
-        self.pos_slider.sliderReleased.connect(self._end_seek)
-        self.pos_slider.valueChanged.connect(self._on_seek_value)
-        self.time_lbl = QLabel("00:00 / 00:00")
-        self.time_lbl.setObjectName("Muted")
-        self.vol_lbl = QLabel("音量")
-        self.vol_lbl.setObjectName("Muted")
-        self.vol_slider = QSlider(Qt.Horizontal)
-        self.vol_slider.setRange(0, 100)
-        self.vol_slider.setValue(80)
-        self.vol_slider.setFixedWidth(80)
-        self.vol_slider.valueChanged.connect(self._on_volume)
-        self.mute_chk = QCheckBox("静音")
-        self.mute_chk.toggled.connect(self._on_mute)
-        mb.addWidget(self.play_btn)
-        mb.addWidget(self.pos_slider, 1)
-        mb.addWidget(self.time_lbl)
-        mb.addWidget(self.vol_lbl)
-        mb.addWidget(self.vol_slider)
-        mb.addWidget(self.mute_chk)
-        self.media_bar.hide()
-        left.addWidget(self.media_bar)
+        self.external_bar = QWidget()
+        eb = QVBoxLayout(self.external_bar)
+        eb.setContentsMargins(0, 0, 0, 0)
+        self.ext_play_btn = QPushButton("▶ 使用本地播放器播放")
+        self.ext_play_btn.setMinimumHeight(44)
+        self.ext_play_btn.setStyleSheet(
+            f"QPushButton {{ background: {self.page.pal['primary']}; color: #ffffff;"
+            f" border: none; border-radius: 8px; font-size: 14px; font-weight: 600; }}"
+        )
+        self.ext_play_btn.clicked.connect(self._open_external)
+        eb.addWidget(self.ext_play_btn)
+        self.external_bar.hide()
+        left.addWidget(self.external_bar)
         root.addLayout(left, 1)
 
         panel_w = QWidget()
@@ -350,18 +313,18 @@ class _DetailDialog(QDialog):
 
         cmp_grid = QGridLayout()
         cmp_grid.setSpacing(6)
-        set_a_btn = QPushButton("设为对比 A")
-        set_a_btn.clicked.connect(lambda: self._set_compare_a())
+        self.set_a_btn = QPushButton("设为对比 A")
+        self.set_a_btn.clicked.connect(lambda: self._set_compare_a())
         self.cmp_btn = QPushButton("与对比 A 比对")
         self.cmp_btn.clicked.connect(self._compare_now)
-        cmp_grid.addWidget(set_a_btn, 0, 0)
+        cmp_grid.addWidget(self.set_a_btn, 0, 0)
         cmp_grid.addWidget(self.cmp_btn, 0, 1)
         buttons = [
             ("移动到目录…", self._move),
             ("复制到目录…", lambda: self.page._copy_to(str(self.row.get("path", "")))),
             ("重命名…", self._rename),
             ("在文件夹中显示", lambda: self.page._show_in_folder(str(self.row.get("path", "")))),
-            ("移至回收站", self._trash),
+            ("删除文件", self._trash),
         ]
         for idx, (text, fn) in enumerate(buttons, start=2):
             b = QPushButton(text)
@@ -382,45 +345,10 @@ class _DetailDialog(QDialog):
 
         self._media_kind = ""
         self._image_dims: tuple[int, int] | None = None
-        self._media_dur = 0
-        self._media_size: tuple[int, int] | None = None
-        self._media_note = ""
-        self._seeking = False
-        self._priming = False
-        self._wave_job: AudioWaveformJob | None = None
-        self._player = QMediaPlayer(self)
-        self._aout = QAudioOutput(self)
-        self._aout.setVolume(0.8)
-        self._sink = QVideoSink(self)
-        self._player.setAudioOutput(self._aout)
-        self._player.setVideoSink(self._sink)
-        self._player.positionChanged.connect(self._on_pos)
-        self._player.durationChanged.connect(self._on_dur)
-        self._player.playbackStateChanged.connect(self._on_pstate)
-        self._player.mediaStatusChanged.connect(self._on_media_status)
-        self._player.errorOccurred.connect(self._on_media_err)
-        self._sink.videoFrameChanged.connect(self._on_vframe)
         self.canvas.on_key = self._on_canvas_key
         for _b in self.findChildren(QPushButton):
             _b.setFocusPolicy(Qt.NoFocus)
         self._load()
-
-    def _stop_media(self) -> None:
-        self._priming = False
-        self._seeking = False
-        self._wave_job = None
-        try:
-            self._player.stop()
-            self._player.setSource(QUrl())
-        except Exception:  # noqa: BLE001
-            pass
-        self.media_canvas.clear("")
-        self.play_btn.setText("▶ 播放")
-        self.pos_slider.blockSignals(True)
-        self.pos_slider.setRange(0, 1000)
-        self.pos_slider.setValue(0)
-        self.pos_slider.blockSignals(False)
-        self.time_lbl.setText("00:00 / 00:00")
 
     def _load(self) -> None:
         if not self.paths:
@@ -433,22 +361,21 @@ class _DetailDialog(QDialog):
             "prompt": "", "negative_prompt": "", "model": "", "loras": "",
             "favorite": False, "note": "", "size": 0,
         }
-        self._stop_media()
         kind = str(self.row.get("kind") or "image")
         self._media_kind = kind
-        self._media_dur = 0
-        self._media_size = None
-        self._media_note = ""
         self._image_dims = None
-        if kind in ("video", "audio"):
+        is_image = kind not in ("video", "audio")
+        self.fit_btn.setEnabled(is_image)
+        self.ext_btn.setVisible(is_image)
+        self.set_a_btn.setEnabled(is_image)
+        if not is_image:
             self.canvas.hide()
             self.media_canvas.show()
-            self.media_bar.show()
-            self.media_canvas.clear("正在解码…" if kind == "video" else "正在解码音频波形…")
-            self._start_media(path, kind)
+            self.external_bar.show()
+            self._show_media_placeholder(kind, path)
         else:
             self.media_canvas.hide()
-            self.media_bar.hide()
+            self.external_bar.hide()
             self.canvas.show()
             pm = QPixmap(path)
             if pm.isNull():
@@ -474,9 +401,16 @@ class _DetailDialog(QDialog):
         self.model_lbl.setText(f"模型：{self.row.get('model') or '未知'}\nLoRA：{self.row.get('loras') or '无'}")
         self.prompt_text.setPlainText(str(self.row.get("prompt") or ""))
         self.neg_text.setPlainText(str(self.row.get("negative_prompt") or ""))
-        self.cmp_btn.setEnabled(bool(self.page.compare_a and self.page.compare_a != path))
+        self.cmp_btn.setEnabled(is_image and bool(self.page.compare_a and self.page.compare_a != path))
         self.counter_lbl.setText(f"{self.idx + 1} / {len(self.paths)}")
         self.setWindowTitle(f"详情 - {self.row.get('name') or Path(path).name}")
+
+    def _show_media_placeholder(self, kind: str, path: str) -> None:
+        self.media_canvas.clear("点击下方按钮使用电脑本地播放器播放")
+        if kind == "video":
+            img = shell_video_thumbnail(path, 512)
+            if img is not None and not img.isNull():
+                self.media_canvas.set_image(img)
 
     def _refresh_info(self) -> None:
         path = str(self.row.get("path") or "")
@@ -489,129 +423,13 @@ class _DetailDialog(QDialog):
             mtime, size_txt = "-", "-"
         kind = self._media_kind
         if kind == "video":
-            dims = f"{self._media_size[0]} × {self._media_size[1]}" if self._media_size else "视频"
-            if self._media_dur:
-                dims += f" · {fmt_ms(self._media_dur)}"
+            dims = "视频"
         elif kind == "audio":
-            dims = "音频" + (f" · {fmt_ms(self._media_dur)}" if self._media_dur else "")
+            dims = "音频"
         else:
             dims = f"{self._image_dims[0]} × {self._image_dims[1]}" if self._image_dims else "图片"
         text = f"{dims} · {size_txt}\n修改时间：{mtime}\n路径：{path}"
-        if self._media_note:
-            text += f"\n{self._media_note}"
         self.info_lbl.setText(text)
-
-    def _start_media(self, path: str, kind: str) -> None:
-        self._aout.setMuted(bool(self.mute_chk.isChecked()))
-        self._player.setSource(QUrl.fromLocalFile(path))
-        if kind == "video":
-            self._priming = True
-            self._aout.setMuted(True)
-            self._player.play()
-        else:
-            self._priming = False
-            job = AudioWaveformJob(path, self, 900, 260, self.page.pal["primary"])
-            job.done.connect(lambda img, dur, err, pth=path: self._on_wave_done(pth, img, dur, err))
-            self._wave_job = job
-            job.start()
-
-    def _on_wave_done(self, path: str, img, dur: int, err: str) -> None:
-        if self._media_kind != "audio" or str(self.row.get("path") or "") != path:
-            return
-        if err:
-            self._media_note = f"音频解码失败：{err}"
-        elif img is not None:
-            self.media_canvas.set_image(img)
-            self._media_dur = max(self._media_dur, int(dur or 0))
-            self._update_time()
-        self._refresh_info()
-
-    def _update_time(self, pos: int | None = None) -> None:
-        cur = self._player.position() if pos is None else pos
-        self.time_lbl.setText(f"{fmt_ms(cur)} / {fmt_ms(self._media_dur)}")
-
-    def _toggle_play(self) -> None:
-        if self._media_kind not in ("video", "audio"):
-            return
-        if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
-            self._player.pause()
-            return
-        if self._player.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
-            self._player.setPosition(0)
-        self._player.play()
-
-    def _begin_seek(self) -> None:
-        self._seeking = True
-
-    def _end_seek(self) -> None:
-        self._seeking = False
-        self._player.setPosition(self.pos_slider.value())
-
-    def _on_seek_value(self, value: int) -> None:
-        self.time_lbl.setText(f"{fmt_ms(value)} / {fmt_ms(self._media_dur)}")
-        if not self._seeking:
-            self._player.setPosition(int(value))
-
-    def _on_volume(self, value: int) -> None:
-        self._aout.setVolume(max(0.0, min(1.0, value / 100.0)))
-
-    def _on_mute(self, checked: bool) -> None:
-        if self._priming:
-            return
-        self._aout.setMuted(bool(checked))
-
-    def _on_pos(self, pos: int) -> None:
-        if self._seeking or self._priming or self._media_kind not in ("video", "audio"):
-            return
-        self.pos_slider.blockSignals(True)
-        self.pos_slider.setValue(min(self.pos_slider.maximum(), max(0, int(pos))))
-        self.pos_slider.blockSignals(False)
-        self._update_time(pos)
-
-    def _on_dur(self, dur: int) -> None:
-        if self._media_kind not in ("video", "audio"):
-            return
-        self._media_dur = max(self._media_dur, int(dur or 0))
-        self.pos_slider.blockSignals(True)
-        self.pos_slider.setRange(0, max(1, self._media_dur))
-        self.pos_slider.blockSignals(False)
-        self._update_time()
-        self._refresh_info()
-
-    def _on_pstate(self, state) -> None:
-        playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self.play_btn.setText("⏸ 暂停" if playing else "▶ 播放")
-
-    def _on_media_status(self, status) -> None:
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self._media_kind in ("video", "audio"):
-            self.play_btn.setText("▶ 播放")
-
-    def _on_media_err(self, _err, msg) -> None:
-        if self._media_kind not in ("video", "audio"):
-            return
-        self._media_note = f"无法解码：{msg or '未知错误'}"
-        self.media_canvas.clear("无法解码该文件\n点击上方「外部打开」查看")
-        self._refresh_info()
-
-    def _on_vframe(self, frame) -> None:
-        if self._media_kind != "video" or not frame.isValid():
-            return
-        img = frame.toImage()
-        if img.isNull():
-            return
-        self.media_canvas.set_image(img)
-        if self._media_size is None:
-            self._media_size = (img.width(), img.height())
-            self._refresh_info()
-        if self._priming:
-            self._priming = False
-            self._player.pause()
-            self._player.setPosition(0)
-            self._aout.setMuted(bool(self.mute_chk.isChecked()))
-
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._stop_media()
-        super().closeEvent(event)
 
     def step(self, delta: int) -> None:
         nxt = self.idx + delta
@@ -686,7 +504,7 @@ class _DetailDialog(QDialog):
             super().keyPressEvent(event)
             return
         if key == Qt.Key_Space and self._media_kind in ("video", "audio"):
-            self._toggle_play()
+            self._open_external()
             return
         if key == Qt.Key_Left:
             self.step(-1)
@@ -738,14 +556,6 @@ class _WipeCanvas(QWidget):
         self.pm_a = pm_a
         self.pm_b = pm_b
         self.zoom = 1.0
-        self.update()
-
-    def set_frame(self, side: str, pm: QPixmap) -> None:
-        """视频对比逐帧更新单侧画面，不重置缩放。"""
-        if side == "a":
-            self.pm_a = pm
-        else:
-            self.pm_b = pm
         self.update()
 
     def set_ratio(self, r: float, notify: bool = True) -> None:
@@ -906,293 +716,6 @@ class _CompareDialog(QDialog):
             self.close()
         else:
             super().keyPressEvent(event)
-
-
-class _VideoCompareDialog(QDialog):
-    """双视频同步对比窗：A/B 叠加拉帘，播放、进度、声音与循环同步。"""
-
-    def __init__(self, parent, a: str, b: str, pal: dict):
-        super().__init__(parent)
-        self.a, self.b = a, b
-        self.pal = pal
-        self.setWindowFlags(Qt.Window)
-        self.setObjectName("CompareDialog")
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setModal(False)
-        self.resize(1280, 780)
-        self.setWindowTitle("视频对比（同步播放 · 左右滑动对比）")
-        self.setStyleSheet(f"QDialog#CompareDialog {{ background: {pal['bg']}; }}")
-        lay = QVBoxLayout(self)
-
-        info_row = QHBoxLayout()
-        self.a_lbl = ui.h2("")
-        self.b_lbl = ui.h2("")
-        self.a_lbl.setWordWrap(True)
-        self.b_lbl.setWordWrap(True)
-        info_row.addWidget(self.a_lbl, 1)
-        info_row.addWidget(self.b_lbl, 1)
-        lay.addLayout(info_row)
-
-        self.canvas = _WipeCanvas(self._on_canvas_ratio, bg=pal["input_bg"], accent=pal["primary"])
-        lay.addWidget(self.canvas, 1)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        self.play_btn = QPushButton("▶ 播放")
-        self.play_btn.setFixedWidth(88)
-        self.play_btn.clicked.connect(self._toggle_play)
-        bar.addWidget(self.play_btn)
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setRange(0, 1000)
-        self.slider.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
-        self.slider.sliderReleased.connect(self._end_seek)
-        self.slider.valueChanged.connect(self._on_slider_val)
-        bar.addWidget(self.slider, 1)
-        self.time_lbl = QLabel("00:00 / 00:00")
-        self.time_lbl.setObjectName("Muted")
-        bar.addWidget(self.time_lbl)
-        self.pct_lbl = QLabel("50%")
-        self.pct_lbl.setFixedWidth(40)
-        self.pct_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        bar.addWidget(self.pct_lbl)
-        bar.addWidget(QLabel("声音"))
-        self.sound = QComboBox()
-        self.sound.addItem("A", "a")
-        self.sound.addItem("B", "b")
-        self.sound.addItem("静音", "mute")
-        self.sound.currentIndexChanged.connect(lambda _i: self._apply_sound())
-        bar.addWidget(self.sound)
-        self.loop_chk = QCheckBox("循环")
-        bar.addWidget(self.loop_chk)
-        fit_btn = QPushButton("适应窗口")
-        fit_btn.clicked.connect(self._fit)
-        bar.addWidget(fit_btn)
-        swap_btn = QPushButton("交换 A/B")
-        swap_btn.clicked.connect(self._swap)
-        bar.addWidget(swap_btn)
-        lay.addLayout(bar)
-
-        self._seeking = False
-        self._warming = True
-        self._prog = False
-        self._durations = {"a": 0, "b": 0}
-        self._sizes: dict[str, tuple[int, int] | None] = {"a": None, "b": None}
-        self._err: dict[str, str] = {"a": "", "b": ""}
-        self._primed = {"a": False, "b": False}
-        self._players: dict[str, QMediaPlayer] = {}
-        self._outputs: dict[str, QAudioOutput] = {}
-        self._sinks: dict[str, QVideoSink] = {}
-        for side in ("a", "b"):
-            p = QMediaPlayer(self)
-            out = QAudioOutput(self)
-            out.setVolume(0.8)
-            sink = QVideoSink(self)
-            p.setAudioOutput(out)
-            p.setVideoSink(sink)
-            p.durationChanged.connect(lambda d, s=side: self._on_dur(s, d))
-            p.positionChanged.connect(lambda pos, s=side: self._on_pos(s, pos))
-            p.playbackStateChanged.connect(lambda st, s=side: self._on_state(s, st))
-            p.mediaStatusChanged.connect(lambda st, s=side: self._on_status(s, st))
-            p.errorOccurred.connect(lambda _e, m, s=side: self._on_err(s, m))
-            sink.videoFrameChanged.connect(lambda fr, s=side: self._on_frame(s, fr))
-            self._players[side] = p
-            self._outputs[side] = out
-            self._sinks[side] = sink
-        self._sync_timer = QTimer(self)
-        self._sync_timer.setInterval(1000)
-        self._sync_timer.timeout.connect(self._resync)
-        self._sync_timer.start()
-        self._load_sources()
-
-    def _load_sources(self) -> None:
-        self._warming = True
-        self._seeking = False
-        self._durations = {"a": 0, "b": 0}
-        self._sizes = {"a": None, "b": None}
-        self._err = {"a": "", "b": ""}
-        self._primed = {"a": False, "b": False}
-        self.slider.blockSignals(True)
-        self.slider.setRange(0, 1000)
-        self.slider.setValue(0)
-        self.slider.blockSignals(False)
-        self.time_lbl.setText("00:00 / 00:00")
-        self.pct_lbl.setText("50%")
-        self.canvas.set_ratio(0.5, notify=False)
-        self.canvas.set_frame("a", QPixmap())
-        self.canvas.set_frame("b", QPixmap())
-        self.canvas.set_badges(f"A：{Path(self.a).name}", f"B：{Path(self.b).name}")
-        self.play_btn.setText("▶ 播放")
-        self._refresh_labels()
-        for side, path in (("a", self.a), ("b", self.b)):
-            p = self._players[side]
-            p.stop()
-            p.setSource(QUrl.fromLocalFile(path))
-            self._outputs[side].setMuted(True)
-            p.play()
-
-    def _refresh_labels(self) -> None:
-        for side, path in (("a", self.a), ("b", self.b)):
-            name = "对比 A（左侧）" if side == "a" else "对比 B（右侧）"
-            parts = [f"{name}：{Path(path).name}"]
-            sz = self._sizes[side]
-            if sz:
-                parts.append(f"[{sz[0]}×{sz[1]}]")
-            elif self._err[side]:
-                parts.append(f"[无法解码：{self._err[side]}]")
-            lbl = self.a_lbl if side == "a" else self.b_lbl
-            lbl.setText(" ".join(parts))
-            lbl.setToolTip(path)
-
-    def _apply_sound(self) -> None:
-        if self._warming:
-            self._outputs["a"].setMuted(True)
-            self._outputs["b"].setMuted(True)
-            return
-        mode = str(self.sound.currentData() or "a")
-        self._outputs["a"].setMuted(mode != "a")
-        self._outputs["b"].setMuted(mode != "b")
-
-    def _max_dur(self) -> int:
-        return max(self._durations.values())
-
-    def _update_time(self, cur: int | None = None) -> None:
-        pos = self._players["a"].position() if cur is None else cur
-        self.time_lbl.setText(f"{fmt_ms(pos)} / {fmt_ms(self._max_dur())}")
-
-    def _on_frame(self, side: str, frame) -> None:
-        if not frame.isValid():
-            return
-        img = frame.toImage()
-        if img.isNull():
-            return
-        self.canvas.set_frame(side, QPixmap.fromImage(img))
-        if self._sizes[side] is None:
-            self._sizes[side] = (img.width(), img.height())
-            self._refresh_labels()
-        self._primed[side] = True
-        if self._warming and all(self._primed.values()):
-            self._warming = False
-            for p in self._players.values():
-                p.pause()
-                p.setPosition(0)
-            self._apply_sound()
-            self.play_btn.setText("▶ 播放")
-            self._update_time(0)
-
-    def _on_dur(self, side: str, dur: int) -> None:
-        self._durations[side] = int(dur or 0)
-        mx = self._max_dur()
-        self.slider.blockSignals(True)
-        self.slider.setRange(0, max(1, mx))
-        self.slider.blockSignals(False)
-        self._update_time()
-
-    def _on_pos(self, side: str, pos: int) -> None:
-        if side != "a" or self._seeking or self._warming:
-            return
-        self._prog = True
-        self.slider.setValue(min(self.slider.maximum(), max(0, int(pos))))
-        self._prog = False
-        self._update_time(int(pos))
-
-    def _on_slider_val(self, value: int) -> None:
-        if self._prog:
-            return
-        self.time_lbl.setText(f"{fmt_ms(value)} / {fmt_ms(self._max_dur())}")
-        if not self._seeking:
-            self._seek_to(value)
-
-    def _end_seek(self) -> None:
-        self._seeking = False
-        self._seek_to(self.slider.value())
-
-    def _seek_to(self, value: int) -> None:
-        if self._warming:
-            return
-        for side in ("a", "b"):
-            dur = self._durations[side]
-            p = self._players[side]
-            pos = value if dur <= 0 else max(0, min(value, dur - 50))
-            p.setPosition(pos)
-
-    def _toggle_play(self) -> None:
-        if self._warming:
-            return
-        playing = any(p.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-                      for p in self._players.values())
-        if playing:
-            for p in self._players.values():
-                p.pause()
-            return
-        if self._players["a"].mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia:
-            self._seek_to(0)
-        for p in self._players.values():
-            p.play()
-
-    def _on_state(self, side: str, state) -> None:
-        if side != "a" or self._warming:
-            return
-        playing = state == QMediaPlayer.PlaybackState.PlayingState
-        self.play_btn.setText("⏸ 暂停" if playing else "▶ 播放")
-
-    def _on_status(self, side: str, status) -> None:
-        if side != "a" or status != QMediaPlayer.MediaStatus.EndOfMedia or self._warming:
-            return
-        if self.loop_chk.isChecked():
-            self._seek_to(0)
-            for p in self._players.values():
-                p.play()
-        else:
-            self.play_btn.setText("▶ 播放")
-
-    def _on_err(self, side: str, msg) -> None:
-        self._err[side] = str(msg or "无法解码")
-        self._refresh_labels()
-
-    def _resync(self) -> None:
-        if self._warming or self._seeking:
-            return
-        pa, pb = self._players["a"], self._players["b"]
-        if (pa.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-                and pb.playbackState() == QMediaPlayer.PlaybackState.PlayingState):
-            dur_b = self._durations["b"]
-            pos_a = pa.position()
-            if abs(pos_a - pb.position()) > 250 and (dur_b <= 0 or pos_a < dur_b - 100):
-                pb.setPosition(pos_a)
-
-    def _on_canvas_ratio(self, r: float) -> None:
-        self.pct_lbl.setText(f"{round(r * 100)}%")
-
-    def _fit(self) -> None:
-        self.canvas.zoom = 1.0
-        self.canvas.update()
-
-    def _swap(self) -> None:
-        self.a, self.b = self.b, self.a
-        self._load_sources()
-
-    def keyPressEvent(self, event) -> None:
-        key = event.key()
-        if key == Qt.Key_Space:
-            self._toggle_play()
-        elif key == Qt.Key_Left:
-            self.slider.setValue(max(0, self.slider.value() - 1000))
-        elif key == Qt.Key_Right:
-            self.slider.setValue(min(self.slider.maximum(), self.slider.value() + 1000))
-        elif key == Qt.Key_Escape:
-            self.close()
-        else:
-            super().keyPressEvent(event)
-
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._sync_timer.stop()
-        for p in self._players.values():
-            try:
-                p.stop()
-                p.setSource(QUrl())
-            except Exception:  # noqa: BLE001
-                pass
-        super().closeEvent(event)
 
 
 class _SmoothListWidget(QListWidget):
@@ -1362,6 +885,20 @@ class _GalleryPage:
         self._reset()
         self.rescan(False)
 
+    def on_root_changed(self) -> None:
+        gallery_index.init_db(self.cfg)
+        self.cache.clear()
+        self.sizes.clear()
+        self._media_info.clear()
+        try:
+            self._thumbs.reset()
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_facets()
+        self._reset()
+        if not self.st["scanning"]:
+            self.rescan(False)
+
     def _build(self) -> None:
         lay = self.panel.layout()
         pal = self.pal
@@ -1371,7 +908,7 @@ class _GalleryPage:
         hv.setSpacing(2)
         title = QLabel(TITLE)
         title.setObjectName("PageTitle")
-        sub = QLabel("自动汇总输出、输入与自定义目录的图片、视频与音频；双击查看详情，右键管理文件")
+        sub = QLabel("自动汇总输出、输入与自定义目录的图片、视频与音频；双击图片查看大图、双击视频调用本地播放器，右键管理文件")
         sub.setObjectName("PageSub")
         hv.addWidget(title)
         hv.addWidget(sub)
@@ -1705,7 +1242,7 @@ class _GalleryPage:
             view=self.st["view"], kind=self.st["kind"], source=self.st["source"],
         )
         stamp = gallery_index.format_stamp(gallery_index.last_scan_stamp(self.cfg))
-        self.status_lbl.setText(f"共 {total} 项 · 双击查看大图，右键管理图片 · 最近索引 {stamp}")
+        self.status_lbl.setText(f"共 {total} 项 · 双击图片查看大图、双击视频调用本地播放器，右键管理文件 · 最近索引 {stamp}")
         self._load_more()
 
     def _load_more(self) -> None:
@@ -1735,7 +1272,7 @@ class _GalleryPage:
             self._add_item(row)
         self.st["shown"] += len(chunk)
         self.status_lbl.setText(
-            f"已显示 {self.st['shown']} 项 · 滚动到底加载更多 · 双击查看大图，右键管理图片"
+            f"已显示 {self.st['shown']} 项 · 滚动到底加载更多 · 双击图片查看大图、双击视频调用本地播放器，右键管理文件"
         )
         if self.st["queue"]:
             QTimer.singleShot(0, self._pump)
@@ -1787,9 +1324,9 @@ class _GalleryPage:
         except Exception:  # noqa: BLE001
             meta = {}
         w, h = meta.get("w"), meta.get("h")
-        if kind in ("image", "video") and isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+        if kind == "image" and isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
             self.sizes[path] = (w, h)
-        elif kind == "audio":
+        elif kind in ("video", "audio"):
             self.sizes.setdefault(path, None)
         dur = int(meta.get("duration_ms") or 0)
         if kind in ("video", "audio"):
@@ -1904,7 +1441,7 @@ class _GalleryPage:
             if dur:
                 p.setPen(QColor("#ffffff"))
                 p.drawText(pm.rect().adjusted(0, 0, -6, -4), Qt.AlignRight | Qt.AlignBottom, fmt_ms(dur))
-            self.sizes[path] = (img.width(), img.height())
+            self.sizes[path] = None
         else:
             wv = img.scaled(132, 110, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             p.drawImage((150 - wv.width()) // 2, (150 - wv.height()) // 2, wv)
@@ -1915,9 +1452,6 @@ class _GalleryPage:
         p.end()
         self.cache[path] = QIcon(pm)
         meta: dict = {"duration_ms": dur}
-        dims = self.sizes.get(path)
-        if kind == "video" and dims:
-            meta["w"], meta["h"] = dims
         self._save_thumb_cache(path, kind, pm, meta)
         it = self._find_item(path)
         if it is not None:
@@ -1983,7 +1517,33 @@ class _GalleryPage:
         if value >= bar.maximum() - 40:
             self._load_more()
 
+    def _kind_of(self, path: str, item: QListWidgetItem | None = None) -> str:
+        row = gallery_index.get_item(self.cfg, path)
+        if row is None and item is not None:
+            data = item.data(Qt.UserRole + 1)
+            if isinstance(data, dict):
+                row = data
+        return str((row or {}).get("kind") or "image")
+
+    def _play_external(self, path: str) -> None:
+        if not path or not Path(path).exists():
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        self.status_lbl.setText(f"已调用本地播放器打开：{Path(path).name}")
+
     def _open_detail(self, item: QListWidgetItem, *_args) -> None:
+        if item is None:
+            return
+        path = str(item.data(Qt.UserRole) or "")
+        if not path or not Path(path).exists():
+            return
+        kind = self._kind_of(path, item)
+        if kind in ("video", "audio"):
+            self._play_external(path)
+            return
+        self._open_detail_dialog(item)
+
+    def _open_detail_dialog(self, item: QListWidgetItem) -> None:
         if item is None:
             return
         path = str(item.data(Qt.UserRole) or "")
@@ -2020,11 +1580,12 @@ class _GalleryPage:
             paths = [path]
         menu = QMenu(self.panel)
         if len(paths) > 1:
-            act = menu.addAction(f"移至回收站（{len(paths)} 个文件）")
+            act = menu.addAction(f"删除文件（{len(paths)} 个）")
             act.triggered.connect(lambda _checked=False: self._trash_many(paths))
             return menu
 
         row = gallery_index.get_item(self.cfg, path) or item.data(Qt.UserRole + 1) or {}
+        kind = str(row.get("kind") or "image")
 
         def add(label: str, fn, enabled: bool = True):
             act = menu.addAction(label)
@@ -2033,26 +1594,32 @@ class _GalleryPage:
                 act.triggered.connect(lambda _checked=False: fn())
             return act
 
-        add("查看大图", lambda: self._open_detail(item))
+        if kind in ("video", "audio"):
+            add("使用本地播放器播放", lambda: self._play_external(path))
+            add("查看详情与信息", lambda: self._open_detail_dialog(item))
+        else:
+            add("查看大图", lambda: self._open_detail(item))
         add("取消收藏" if row.get("favorite") else "收藏", lambda: self._set_fav(path))
         add("管理标签...", lambda: self._manage_tags(path))
         menu.addSeparator()
-        add("复制图片", lambda: self._copy_image(path), row.get("kind") == "image")
+        if kind == "image":
+            add("复制图片", lambda: self._copy_image(path), True)
         add("复制正向提示词", lambda: self._copy_prompt(path), bool(row.get("prompt")))
-        if self.compare_a and self.compare_a == path:
-            add("取消对比 A", lambda: setattr(self, "compare_a", None))
-        elif self.compare_a:
-            cmp_a = self.compare_a
-            add("与对比 A 比对", lambda: self._show_compare(cmp_a, path))
-        else:
-            add("设为对比 A", lambda: self._set_compare_a(path))
+        if kind == "image":
+            if self.compare_a and self.compare_a == path:
+                add("取消对比 A", lambda: setattr(self, "compare_a", None))
+            elif self.compare_a:
+                cmp_a = self.compare_a
+                add("与对比 A 比对", lambda: self._show_compare(cmp_a, path))
+            else:
+                add("设为对比 A", lambda: self._set_compare_a(path))
         menu.addSeparator()
         add("移动到目录...", lambda: self._move(path))
         add("复制到目录...", lambda: self._copy_to(path))
         add("重命名...", lambda: self._rename(path))
         add("在文件夹中显示", lambda: self._show_in_folder(path))
         menu.addSeparator()
-        add("移至回收站", lambda: self._trash(path))
+        add("删除文件", lambda: self._trash(path))
         return menu
 
     def _set_fav(self, path: str, fav: bool | None = None) -> bool:
@@ -2146,18 +1713,15 @@ class _GalleryPage:
             self.status_lbl.setText("已复制正向提示词")
 
     def _show_compare(self, a: str, b: str) -> None:
+        ka = str((gallery_index.get_item(self.cfg, a) or {}).get("kind") or "image")
+        kb = str((gallery_index.get_item(self.cfg, b) or {}).get("kind") or "image")
+        if ka != "image" or kb != "image":
+            ui.info(self.panel, "提示", "对比功能仅支持图片。")
+            return
         if self._cmp is not None:
             self._cmp.close()
             self._cmp = None
-        ka = str((gallery_index.get_item(self.cfg, a) or {}).get("kind") or "image")
-        kb = str((gallery_index.get_item(self.cfg, b) or {}).get("kind") or "image")
-        if ka == "video" and kb == "video":
-            dlg = _VideoCompareDialog(self.panel, a, b, self.pal)
-        elif ka == "image" and kb == "image":
-            dlg = _CompareDialog(self.panel, a, b, self.pal)
-        else:
-            ui.info(self.panel, "无法对比", "只能对比同类型文件：图片与图片，或视频与视频。")
-            return
+        dlg = _CompareDialog(self.panel, a, b, self.pal)
         self._cmp = dlg
         dlg.destroyed.connect(lambda *_: setattr(self, "_cmp", None))
         dlg.show()
@@ -2261,25 +1825,29 @@ class _GalleryPage:
             return False
         if len(todo) > 1:
             names = "、".join(Path(p).name for p in todo[:5]) + ("…" if len(todo) > 5 else "")
-            msg = f"确定将选中的 {len(todo)} 个文件移至系统回收站吗？\n\n{names}"
+            msg = (
+                f"确定要永久删除选中的 {len(todo)} 个文件吗？\n\n{names}\n\n"
+                "将直接永久删除（不移入回收站、不保留备份），操作不可恢复。"
+            )
         else:
-            msg = f"确定将以下文件移至系统回收站吗？\n\n{todo[0]}"
-        if not ui.confirm(self.panel, "移至回收站", msg, default_yes=True):
+            msg = (
+                f"确定要永久删除以下文件吗？\n\n{todo[0]}\n\n"
+                "将直接永久删除（不移入回收站、不保留备份），操作不可恢复。"
+            )
+        if not ui.confirm(self.panel, "删除文件", msg, default_yes=False):
             return False
-        done = move_paths_to_recycle_bin(todo)
+        done = delete_paths_permanently(todo)
         if done:
             gallery_index.remove_paths(self.cfg, done)
             for p in done:
                 self.cache.pop(p, None)
             self._after_fs_change(done)
-            self.status_lbl.setText(
-                f"已移至回收站 {len(done)} 个文件" if len(done) > 1 else f"已移至回收站：{Path(done[0]).name}"
-            )
+            self.status_lbl.setText(f"已永久删除 {len(done)} 个文件")
         failed = [p for p in todo if p not in done]
         if failed:
             QMessageBox.warning(
-                self.panel, "部分文件未移除",
-                f"有 {len(failed)} 个文件未能移入回收站（可能正被占用），对应索引已保留。",
+                self.panel, "部分文件未删除",
+                f"有 {len(failed)} 个文件未能删除（可能正被占用），对应索引已保留。",
             )
         return not failed
 
@@ -2361,3 +1929,4 @@ def register(app, panel) -> None:
     page = _GalleryPage(app, panel)  # 持有引用，避免定时器与后台桥接被回收
     panel._gallery_page = page
     panel._on_theme_changed = page.apply_theme
+    panel._on_root_changed = page.on_root_changed

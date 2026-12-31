@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import urllib.request
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -35,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, gitops, plugin, runtime, snapshots, ui
+from core import branding, changelog, gitops, plugin, runtime, snapshots, ui
 from core.bg import Bg as _Bg
 from modules import mod_accel
 
@@ -135,10 +137,34 @@ def _fetch_info(comfy_dir: Path, git_exe: str) -> dict:
         return {"is_repo": False, "reason": "读取版本信息失败，请稍后重试或请助手协助处理。"}
 
 
+def _head_with_refs(comfy_dir: Path, git_exe: str) -> dict:
+    """读取 HEAD 详情并补充当前分支与精确指向 HEAD 的标签；失败返回 {}。"""
+    try:
+        head = gitops.head_detail(comfy_dir, git_exe=git_exe) or {}
+        if not head:
+            return {}
+        out = dict(head)
+        branch = gitops.current_branch(comfy_dir, git_exe=git_exe)
+        out["branch"] = "" if branch in ("", "HEAD") else branch
+        rc, txt = gitops.run_git(
+            ["describe", "--tags", "--exact-match", "HEAD"], comfy_dir, timeout=20, git_exe=git_exe,
+        )
+        tag = ""
+        if rc == 0:
+            lines = [ln.strip() for ln in (txt or "").splitlines() if ln.strip()]
+            tag = lines[-1] if lines else ""
+        out["tag"] = tag
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _do_checkout(comfy_dir: Path, ref: str, git_exe: str) -> dict:
+    before = _head_with_refs(comfy_dir, git_exe)
     prev = gitops.current_commit(comfy_dir, git_exe=git_exe)
     rc, out = gitops.checkout(comfy_dir, ref, git_exe=git_exe)
-    return {"rc": rc, "out": out, "prev": prev}
+    after = _head_with_refs(comfy_dir, git_exe) if rc == 0 else {}
+    return {"rc": rc, "out": out, "prev": prev, "before": before, "after": after}
 
 
 def _do_fetch(comfy_dir: Path, git_exe: str) -> dict:
@@ -168,10 +194,12 @@ def _main_branch_name(comfy_dir: Path, git_exe: str) -> str:
 
 def _do_update_main(comfy_dir: Path, git_exe: str) -> dict:
     """切回主分支并 fast-forward 到远程最新；返回 {rc, out, prev, branch}。"""
+    before = _head_with_refs(comfy_dir, git_exe)
     prev = gitops.current_commit(comfy_dir, git_exe=git_exe)
     branch = _main_branch_name(comfy_dir, git_exe)
     if not branch:
-        return {"rc": 1, "out": "找不到主分支（master/main）", "prev": prev, "branch": ""}
+        return {"rc": 1, "out": "找不到主分支（master/main）", "prev": prev, "branch": "",
+                "before": before, "after": {}}
     rc, out = gitops.checkout(comfy_dir, branch, git_exe=git_exe)
     if rc != 0:
         rc2, out2 = gitops.run_git(
@@ -179,14 +207,16 @@ def _do_update_main(comfy_dir: Path, git_exe: str) -> dict:
             comfy_dir, timeout=60, git_exe=git_exe,
         )
         if rc2 != 0:
-            return {"rc": 1, "out": out2 or out, "prev": prev, "branch": ""}
+            return {"rc": 1, "out": out2 or out, "prev": prev, "branch": "",
+                    "before": before, "after": {}}
     if gitops.upstream_info(comfy_dir, git_exe=git_exe) is None:
         gitops.run_git(
             ["branch", "--set-upstream-to", f"origin/{branch}", branch],
             comfy_dir, timeout=20, git_exe=git_exe,
         )
     rc, out = gitops.pull_ff_only(comfy_dir, timeout=300, git_exe=git_exe)
-    return {"rc": rc, "out": out, "prev": prev, "branch": branch}
+    after = _head_with_refs(comfy_dir, git_exe) if rc == 0 else {}
+    return {"rc": rc, "out": out, "prev": prev, "branch": branch, "before": before, "after": after}
 
 
 def _snapshot_guard(cfg: dict, reason: str, work) -> dict:
@@ -225,6 +255,38 @@ def _ver_key(v: str) -> tuple:
     return tuple(parts)
 
 
+def _frontend_installed_from_disk(py: Path) -> str:
+    """直接扫描 site-packages 的 dist-info 元数据读取前端版本，免起子进程。"""
+    for base in (py.parent / "Lib" / "site-packages",
+                 py.parent.parent / "Lib" / "site-packages"):
+        for info in base.glob("comfyui_frontend_package-*.dist-info"):
+            try:
+                text = (info / "METADATA").read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            m = re.search(r"(?m)^Version:\s*(\S+)", text)
+            if m:
+                return m.group(1).strip()
+    return ""
+
+
+_FE_FILE_PAT = re.compile(
+    r"comfyui[_-]frontend[_-]package-([0-9][0-9A-Za-z.]*?)(?:-[^\"'<>]*)?\.(?:whl|tar\.gz|zip)",
+    re.I,
+)
+
+
+def _simple_versions(url: str, timeout: int = 8) -> list[str]:
+    """从 PyPI Simple 页面提取 comfyui-frontend-package 版本号；失败返回空列表。"""
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "simple-comfyui-launcher"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            html = resp.read(2_000_000).decode("utf-8", errors="ignore")
+    except Exception:  # noqa: BLE001
+        return []
+    return _FE_FILE_PAT.findall(html)
+
+
 def _frontend_state(cfg: dict) -> dict:
     """读取当前前端包版本与内核 requirements 里要求的配套版本。"""
     root = Path(str((cfg.get("defaults") or {}).get("comfyui_root", "") or ""))
@@ -239,32 +301,55 @@ def _frontend_state(cfg: dict) -> dict:
     installed = ""
     py = runtime.comfy_python(cfg)
     if py.exists():
-        code = (
-            "import importlib.metadata as m\n"
-            "try:\n"
-            "    print('|FE|' + m.version('comfyui-frontend-package'))\n"
-            "except Exception:\n"
-            "    print('|FE|')\n"
-        )
-        _rc, out = _py_run(py, code, timeout=25)
-        for line in out.splitlines():
-            s = line.strip()
-            if s.startswith("|FE|"):
-                installed = s[4:].strip()
-                break
+        installed = _frontend_installed_from_disk(py)
+        if not installed:
+            code = (
+                "import importlib.metadata as m\n"
+                "try:\n"
+                "    print('|FE|' + m.version('comfyui-frontend-package'))\n"
+                "except Exception:\n"
+                "    print('|FE|')\n"
+            )
+            _rc, out = _py_run(py, code, timeout=25)
+            for line in out.splitlines():
+                s = line.strip()
+                if s.startswith("|FE|"):
+                    installed = s[4:].strip()
+                    break
     return {"installed": installed, "required": required}
 
 
 def _frontend_versions(cfg: dict) -> dict:
-    """通过整合包自带 pip 查询 comfyui-frontend-package 的可用版本（走 pip 配置源）。"""
+    """读取 comfyui-frontend-package 可用版本：优先国内 PyPI Simple 镜像，失败再退回 pip。"""
+    mirrors = (cfg.get("defaults") or {}).get("mirrors") or {}
+    bases: list[str] = []
+    for key in ("pypi", "pypi_fallback"):
+        m = str(mirrors.get(key, "") or "").strip()
+        if m:
+            bases.append(m)
+    bases.append("https://pypi.org/simple/")
+    seen: set[str] = set()
+    for base in bases:
+        url = base.rstrip("/") + "/comfyui-frontend-package/"
+        if url in seen:
+            continue
+        seen.add(url)
+        raw = _simple_versions(url, timeout=8)
+        if raw:
+            versions = sorted(set(raw), key=_ver_key, reverse=True)
+            return {"ok": True, "error": "", "versions": versions}
+
     py = runtime.comfy_python(cfg)
     if not py.exists():
         return {"ok": False, "error": "找不到整合包 Python 环境，无法读取前端版本列表", "versions": []}
+    cmd = [str(py), "-m", "pip", "index", "versions", "comfyui-frontend-package",
+           "--disable-pip-version-check"]
+    mirror = str(mirrors.get("pypi", "") or "").strip()
+    if mirror:
+        cmd += ["-i", mirror]
     try:
         r = subprocess.run(
-            [str(py), "-m", "pip", "index", "versions", "comfyui-frontend-package",
-             "--disable-pip-version-check"],
-            capture_output=True, text=True, timeout=45,
+            cmd, capture_output=True, text=True, timeout=20,
             creationflags=_CREATE_NO_WINDOW, encoding="utf-8", errors="replace",
         )
     except subprocess.TimeoutExpired:
@@ -383,17 +468,32 @@ def register(app, panel) -> None:
     lay.setSpacing(12)
     cfg = app.config
     d = cfg.get("defaults", {}) or {}
-    root = Path(str(d.get("comfyui_root", "") or ""))
-    comfy_dir = root / "ComfyUI"
     port = int(d.get("port", 8188) or 8188)
     bg = _Bg(panel)
-    git_exe = gitops.find_git(cfg)
+
+    def _cur_root() -> Path:
+        return Path(str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or ""))
+
+    def _cur_comfy_dir() -> Path:
+        return _cur_root() / "ComfyUI"
+
+    def _cur_git_exe() -> str:
+        return gitops.find_git(cfg)
 
     def _primary_btn(text: str) -> QPushButton:
         b = QPushButton(text)
         b.setObjectName("CompactPrimary")
         b.setCursor(Qt.PointingHandCursor)
         return b
+
+    def _mk_bar() -> QProgressBar:
+        bar = QProgressBar()
+        bar.setObjectName("ResBar")
+        bar.setTextVisible(False)
+        bar.setFixedHeight(4)
+        bar.setRange(0, 0)
+        bar.setVisible(False)
+        return bar
 
     # ---------- 顶部：标题 + Apple 分段四标签 + 刷新列表（强行终止仅在 pip/回滚运行时出现） ----------
     top_row = QHBoxLayout()
@@ -559,6 +659,8 @@ def register(app, panel) -> None:
     status_lbl = QLabel("就绪")
     status_lbl.setObjectName("Muted")
     cv.addWidget(status_lbl)
+    k_bar = _mk_bar()
+    cv.addWidget(k_bar)
 
     foot1 = QHBoxLayout()
     foot1.setSpacing(8)
@@ -636,6 +738,8 @@ def register(app, panel) -> None:
     fe_msg = QLabel("就绪")
     fe_msg.setObjectName("Muted")
     fev.addWidget(fe_msg)
+    fe_bar = _mk_bar()
+    fev.addWidget(fe_bar)
     fe_lay.addWidget(fe_card, 1)
     stack.addWidget(fe_page)
 
@@ -696,6 +800,8 @@ def register(app, panel) -> None:
     to_msg = QLabel("就绪")
     to_msg.setObjectName("Muted")
     tov.addWidget(to_msg)
+    to_bar = _mk_bar()
+    tov.addWidget(to_bar)
     to_lay.addWidget(to_card, 1)
     stack.addWidget(to_page)
 
@@ -717,19 +823,19 @@ def register(app, panel) -> None:
         "tab": "kernel", "tab_k": "stable", "page": 1, "selected": None,
         "branch": "", "head": {}, "tags": [], "history": [],
         "branches": [], "remote": "", "upstream": None,
-        "prev": "", "last_branch": "",
+        "prev": "", "last_branch": "", "need_reload": False, "seq": 0,
     }
     fe: dict = {
         "busy": False, "loaded": False, "versions": [],
-        "installed": "", "required": "", "page": 1, "selected": None,
+        "installed": "", "required": "", "page": 1, "selected": None, "seq": 0,
     }
     to: dict = {
         "busy": False, "loaded": False, "selected": None,
         "torch_version": "", "cuda": "", "xformers": "", "checked_at": "",
-        "with_x": False, "force": False,
+        "with_x": False, "force": False, "seq": 0,
     }
     pip: dict = {"busy": False, "kind": "", "target": "", "proc": None,
-                 "msg": "", "killed": False}
+                 "msg": "", "killed": False, "old_ver": "", "old_desc": ""}
     snap: dict = {"busy": False, "cancel": False, "msgs": [], "idx": 0}
 
     mono = QFont("Consolas")
@@ -757,41 +863,45 @@ def register(app, panel) -> None:
         head_hash = str(st["head"].get("hash") or "")
         head_short = str(st["head"].get("short") or "")
 
+        table.setUpdatesEnabled(False)
         table.blockSignals(True)
-        table.setRowCount(len(visible))
-        for r, it in enumerate(visible):
-            item_hash = str(it.get("hash") or "")
-            short = str(it.get("short") or item_hash[:7])
-            is_cur = bool(head_hash) and (
-                item_hash == head_hash or head_hash.startswith(item_hash) or short == head_short
-            )
-            if st["tab_k"] == "stable":
-                tag = str(it.get("tag") or "")
-                subject = str(it.get("subject") or "")
-                content = f"{tag} · {subject}" if (tag and subject and tag not in subject) else (tag or subject)
-                ref = str(it.get("ref") or tag or item_hash)
-            else:
-                content = str(it.get("subject") or "")
-                ref = item_hash
-            vals = [short, str(it.get("date") or ""), str(it.get("author") or "-"), content]
-            for c, text in enumerate(vals):
-                cell = QTableWidgetItem(text)
-                cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
-                if c == 0:
-                    cell.setFont(mono)
-                    cell.setData(Qt.UserRole, ref)
-                    cell.setData(Qt.UserRole + 1, short)
-                    cell.setData(Qt.UserRole + 2, content)
-                if is_cur:
-                    f = cell.font()
-                    f.setBold(True)
-                    cell.setFont(f)
-                    cell.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
-                    cell.setToolTip("当前所在版本")
-                if c == 3:
-                    cell.setToolTip(content)
-                table.setItem(r, c, cell)
-        table.blockSignals(False)
+        try:
+            table.setRowCount(len(visible))
+            for r, it in enumerate(visible):
+                item_hash = str(it.get("hash") or "")
+                short = str(it.get("short") or item_hash[:7])
+                is_cur = bool(head_hash) and (
+                    item_hash == head_hash or head_hash.startswith(item_hash) or short == head_short
+                )
+                if st["tab_k"] == "stable":
+                    tag = str(it.get("tag") or "")
+                    subject = str(it.get("subject") or "")
+                    content = f"{tag} · {subject}" if (tag and subject and tag not in subject) else (tag or subject)
+                    ref = str(it.get("ref") or tag or item_hash)
+                else:
+                    content = str(it.get("subject") or "")
+                    ref = item_hash
+                vals = [short, str(it.get("date") or ""), str(it.get("author") or "-"), content]
+                for c, text in enumerate(vals):
+                    cell = QTableWidgetItem(text)
+                    cell.setFlags(cell.flags() & ~Qt.ItemIsEditable)
+                    if c == 0:
+                        cell.setFont(mono)
+                        cell.setData(Qt.UserRole, ref)
+                        cell.setData(Qt.UserRole + 1, short)
+                        cell.setData(Qt.UserRole + 2, content)
+                    if is_cur:
+                        f = cell.font()
+                        f.setBold(True)
+                        cell.setFont(f)
+                        cell.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
+                        cell.setToolTip("当前所在版本")
+                    if c == 3:
+                        cell.setToolTip(content)
+                    table.setItem(r, c, cell)
+        finally:
+            table.blockSignals(False)
+            table.setUpdatesEnabled(True)
         if st["selected"] is not None and st["selected"] < table.rowCount():
             table.selectRow(st["selected"])
         else:
@@ -817,30 +927,34 @@ def register(app, panel) -> None:
         fe["page"] = min(max(1, fe["page"]), _fe_total_pages())
         start = (fe["page"] - 1) * _FE_PAGE_SIZE
         visible = versions[start:start + _FE_PAGE_SIZE]
+        fe_table.setUpdatesEnabled(False)
         fe_table.blockSignals(True)
-        fe_table.setRowCount(len(visible))
-        for r, ver in enumerate(visible):
-            c0 = QTableWidgetItem(ver)
-            c0.setFont(mono)
-            c0.setData(Qt.UserRole, ver)
-            c0.setFlags(c0.flags() & ~Qt.ItemIsEditable)
-            tags: list[str] = []
-            if fe["installed"] and ver == fe["installed"]:
-                tags.append("当前使用")
-            if fe["required"] and ver == fe["required"]:
-                tags.append("内核配套")
-            if not tags:
-                tags.append("可切换")
-            c1 = QTableWidgetItem(" · ".join(tags))
-            c1.setFlags(c1.flags() & ~Qt.ItemIsEditable)
-            if fe["installed"] and ver == fe["installed"]:
-                f = c1.font()
-                f.setBold(True)
-                c1.setFont(f)
-                c1.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
-            fe_table.setItem(r, 0, c0)
-            fe_table.setItem(r, 1, c1)
-        fe_table.blockSignals(False)
+        try:
+            fe_table.setRowCount(len(visible))
+            for r, ver in enumerate(visible):
+                c0 = QTableWidgetItem(ver)
+                c0.setFont(mono)
+                c0.setData(Qt.UserRole, ver)
+                c0.setFlags(c0.flags() & ~Qt.ItemIsEditable)
+                tags: list[str] = []
+                if fe["installed"] and ver == fe["installed"]:
+                    tags.append("当前使用")
+                if fe["required"] and ver == fe["required"]:
+                    tags.append("内核配套")
+                if not tags:
+                    tags.append("可切换")
+                c1 = QTableWidgetItem(" · ".join(tags))
+                c1.setFlags(c1.flags() & ~Qt.ItemIsEditable)
+                if fe["installed"] and ver == fe["installed"]:
+                    f = c1.font()
+                    f.setBold(True)
+                    c1.setFont(f)
+                    c1.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
+                fe_table.setItem(r, 0, c0)
+                fe_table.setItem(r, 1, c1)
+        finally:
+            fe_table.blockSignals(False)
+            fe_table.setUpdatesEnabled(True)
         if fe["selected"] is not None and fe["selected"] < fe_table.rowCount():
             fe_table.selectRow(fe["selected"])
         else:
@@ -855,33 +969,37 @@ def register(app, panel) -> None:
         cur_full = to["torch_version"] or ""
         cur_base = cur_full.split("+")[0]
         cur_cuda = to["cuda"] or ""
+        to_table.setUpdatesEnabled(False)
         to_table.blockSignals(True)
-        to_table.setRowCount(len(_TORCH_ROWS))
-        match_row = -1
-        for i, (tv, cv, xv) in enumerate(_TORCH_ROWS):
-            is_cur = bool(cur_base) and cur_base == tv and (not cur_cuda or cur_cuda == cv)
-            if is_cur and match_row < 0:
-                match_row = i
-            c0 = QTableWidgetItem(tv + ("  ✓" if is_cur else ""))
-            c0.setFlags(c0.flags() & ~Qt.ItemIsEditable)
-            c1 = QTableWidgetItem(cv)
-            c1.setFlags(c1.flags() & ~Qt.ItemIsEditable)
-            c2 = QTableWidgetItem(xv or "—")
-            c2.setFlags(c2.flags() & ~Qt.ItemIsEditable)
-            c3 = QTableWidgetItem("—")
-            c3.setFlags(c3.flags() & ~Qt.ItemIsEditable)
-            if is_cur:
-                for c in (c0, c1, c2, c3):
-                    f = c.font()
-                    f.setBold(True)
-                    c.setFont(f)
-                    c.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
-                c0.setToolTip("当前正在使用的环境")
-            to_table.setItem(i, 0, c0)
-            to_table.setItem(i, 1, c1)
-            to_table.setItem(i, 2, c2)
-            to_table.setItem(i, 3, c3)
-        to_table.blockSignals(False)
+        try:
+            to_table.setRowCount(len(_TORCH_ROWS))
+            match_row = -1
+            for i, (tv, cv, xv) in enumerate(_TORCH_ROWS):
+                is_cur = bool(cur_base) and cur_base == tv and (not cur_cuda or cur_cuda == cv)
+                if is_cur and match_row < 0:
+                    match_row = i
+                c0 = QTableWidgetItem(tv + ("  ✓" if is_cur else ""))
+                c0.setFlags(c0.flags() & ~Qt.ItemIsEditable)
+                c1 = QTableWidgetItem(cv)
+                c1.setFlags(c1.flags() & ~Qt.ItemIsEditable)
+                c2 = QTableWidgetItem(xv or "—")
+                c2.setFlags(c2.flags() & ~Qt.ItemIsEditable)
+                c3 = QTableWidgetItem("—")
+                c3.setFlags(c3.flags() & ~Qt.ItemIsEditable)
+                if is_cur:
+                    for c in (c0, c1, c2, c3):
+                        f = c.font()
+                        f.setBold(True)
+                        c.setFont(f)
+                        c.setForeground(QColor(branding.palette_for(branding.theme_key(cfg))["primary"]))
+                    c0.setToolTip("当前正在使用的环境")
+                to_table.setItem(i, 0, c0)
+                to_table.setItem(i, 1, c1)
+                to_table.setItem(i, 2, c2)
+                to_table.setItem(i, 3, c3)
+        finally:
+            to_table.blockSignals(False)
+            to_table.setUpdatesEnabled(True)
         if to["selected"] is None and match_row >= 0:
             to["selected"] = match_row
         if to["selected"] is not None and 0 <= to["selected"] < to_table.rowCount():
@@ -899,9 +1017,25 @@ def register(app, panel) -> None:
     # ---------- 统一启用状态 ----------
     def _apply_enabled() -> None:
         k_busy = bool(st["busy"])
+        fe_busy = bool(fe["busy"])
+        to_busy = bool(to["busy"])
         pip_on = bool(pip["busy"])
         snap_on = bool(snap["busy"])
-        blocked = k_busy or pip_on or snap_on
+        modifying = pip_on or snap_on
+        blocked = k_busy or modifying
+
+        # 顶部主标签：只在修改/安装/回滚时禁用，只读拉取期间始终可自由切换
+        for b in (tab_main_kernel, tab_main_frontend, tab_main_torch, tab_main_accel):
+            b.setEnabled(not modifying)
+        snap_btn.setEnabled(not modifying)
+        cur = st["tab"]
+        cur_busy = ((cur == "kernel" and k_busy) or (cur == "frontend" and fe_busy)
+                    or (cur == "torch" and to_busy))
+        refresh_btn.setEnabled(not (modifying or cur_busy))
+        abort_btn.setEnabled(modifying)
+        abort_btn.setVisible(modifying)
+
+        # 内核页内部控件仅受本页 busy 与修改操作影响
         ok = bool(st["is_repo"] and st["git_ok"]) and not blocked
         for b in (tab_stable, tab_dev):
             b.setEnabled(not blocked)
@@ -913,24 +1047,17 @@ def register(app, panel) -> None:
         prev_page_btn.setEnabled(ok and st["page"] > 1)
         next_page_btn.setEnabled(ok and st["page"] < _total_pages())
 
-        # 顶部控件（加速组件页自带启停控制，不阻塞本页标签切换）
-        any_busy = blocked or bool(fe["busy"]) or bool(to["busy"])
-        for b in (tab_main_kernel, tab_main_frontend, tab_main_torch, tab_main_accel, refresh_btn, snap_btn):
-            b.setEnabled(not any_busy)
-        abort_btn.setEnabled(pip_on or snap_on)
-        abort_btn.setVisible(pip_on or snap_on)
-
-        # 前端页
-        fe_ok = (not blocked) and (not fe["busy"])
-        fe_table.setEnabled(not blocked)
+        # 前端页：只受本页 busy 与修改操作影响
+        fe_ok = (not fe_busy) and (not modifying)
+        fe_table.setEnabled(not modifying)
         fe_switch_btn.setEnabled(fe_ok and fe["selected"] is not None)
         fe_back_btn.setEnabled(fe_ok and bool(fe["required"]))
         fe_prev_btn.setEnabled(fe_ok and fe["page"] > 1)
         fe_next_btn.setEnabled(fe_ok and fe["page"] < _fe_total_pages())
 
-        # PyTorch 页
-        to_ok = (not blocked) and (not to["busy"])
-        to_table.setEnabled(not pip_on)
+        # PyTorch 页：只受本页 busy 与修改操作影响
+        to_ok = (not to_busy) and (not modifying)
+        to_table.setEnabled(not modifying)
         to_install_btn.setEnabled(to_ok and to["selected"] is not None)
         sel_row = _TORCH_ROWS[to["selected"]] if (to["selected"] is not None and 0 <= to["selected"] < len(_TORCH_ROWS)) else None
         has_x = bool(sel_row and sel_row[2])
@@ -938,6 +1065,11 @@ def register(app, panel) -> None:
         to_x_btn.setText(f"同时安装 xformers：{'开' if (to['with_x'] and has_x) else ('关' if has_x else '无配套')}")
         to_force_btn.setEnabled(to_ok)
         to_force_btn.setText(f"强制重装：{'开' if to['force'] else '关'}")
+
+        # 各页加载进度条
+        k_bar.setVisible(k_busy)
+        fe_bar.setVisible(fe_busy)
+        to_bar.setVisible(to_busy)
 
     # ---------- 内核：信息填充 ----------
     def _apply_info(data: dict, notice: str | None = None) -> None:
@@ -994,25 +1126,48 @@ def register(app, panel) -> None:
         _apply_enabled()
         if not st["busy"]:
             _set_status(notice if notice is not None else "就绪")
+        if st.pop("need_reload", False) and not st["busy"] and not pip["busy"]:
+            _load_info()
 
     # ---------- 内核：读取信息（后台） ----------
     def _load_info(notice: str | None = None) -> None:
         if st["busy"] or pip["busy"]:
             return
+        st["need_reload"] = False
         st["busy"] = True
+        st["seq"] = int(st.get("seq") or 0) + 1
+        seq = st["seq"]
         _set_status("正在读取版本信息…")
         _apply_enabled()
-        bg.run(
-            lambda: _fetch_info(comfy_dir, git_exe),
-            lambda data: _apply_info(data, notice),
-            lambda err: _apply_info({"is_repo": False, "reason": "读取版本信息失败，请稍后重试或请助手协助处理。"}, notice),
-        )
+        comfy_dir = _cur_comfy_dir()
+        git_exe = _cur_git_exe()
+
+        def _stale() -> bool:
+            if seq == st["seq"]:
+                return False
+            st["busy"] = False
+            _apply_enabled()
+            if st.pop("need_reload", False) and not pip["busy"]:
+                _load_info()
+            return True
+
+        def _ok(data: dict) -> None:
+            if not _stale():
+                _apply_info(data, notice)
+
+        def _err(err) -> None:
+            if not _stale():
+                _apply_info({"is_repo": False, "reason": "读取版本信息失败，请稍后重试或请助手协助处理。"}, notice)
+
+        bg.run(lambda: _fetch_info(comfy_dir, git_exe), _ok, _err)
 
     # ---------- 前端：读取信息与版本列表（后台） ----------
     def _load_frontend(fetch_list: bool = True) -> None:
         if fe["busy"] or pip["busy"]:
             return
         fe["busy"] = True
+        fe["seq"] = int(fe.get("seq") or 0) + 1
+        seq = fe["seq"]
         fe_msg.setText("正在读取前端信息…")
         _apply_enabled()
 
@@ -1024,6 +1179,12 @@ def register(app, panel) -> None:
             return {"info": info, "list": lst}
 
         def _after(data: dict) -> None:
+            if seq != fe["seq"]:
+                fe["busy"] = False
+                _apply_enabled()
+                if not fe["loaded"] and st["tab"] == "frontend" and not pip["busy"]:
+                    _load_frontend()
+                return
             fe["busy"] = False
             info = (data or {}).get("info") or {}
             fe["installed"] = str(info.get("installed") or "")
@@ -1052,10 +1213,18 @@ def register(app, panel) -> None:
         if to["busy"] or pip["busy"]:
             return
         to["busy"] = True
+        to["seq"] = int(to.get("seq") or 0) + 1
+        seq = to["seq"]
         to_msg.setText("正在检测当前 PyTorch 环境…")
         _apply_enabled()
 
         def _after(data: dict) -> None:
+            if seq != to["seq"]:
+                to["busy"] = False
+                _apply_enabled()
+                if not to["loaded"] and st["tab"] == "torch" and not pip["busy"]:
+                    _load_env()
+                return
             to["busy"] = False
             data = data or {}
             to["torch_version"] = str(data.get("torch_version") or "")
@@ -1079,6 +1248,13 @@ def register(app, panel) -> None:
         pip["busy"] = True
         pip["kind"] = kind
         pip["target"] = target
+        pip["old_ver"] = str(fe.get("installed") or "") if kind == "frontend" else ""
+        if kind == "torch":
+            tv = str(to.get("torch_version") or "")
+            cu = str(to.get("cuda") or "")
+            pip["old_desc"] = f"Torch {tv} / CUDA {cu}" if tv else "未检测到 PyTorch 环境"
+        else:
+            pip["old_desc"] = ""
         pip["msg"] = "正在准备…"
         pip["killed"] = False
         pip["proc"] = None
@@ -1089,6 +1265,8 @@ def register(app, panel) -> None:
     def _after_pip(kind: str, res: dict) -> None:
         res = res if isinstance(res, dict) else {"rc": 1, "out": ""}
         target = str(pip.get("target") or "")
+        old_ver = str(pip.get("old_ver") or "")
+        old_desc = str(pip.get("old_desc") or "")
         killed = bool(res.get("killed")) or bool(pip.get("killed"))
         pip["busy"] = False
         pip["proc"] = None
@@ -1096,6 +1274,7 @@ def register(app, panel) -> None:
         ok = res.get("rc") == 0 and not killed
         if kind == "frontend":
             if ok:
+                changelog.record_frontend_change(cfg, old_ver, target)
                 fe_msg.setText(f"已切换到前端 {target}，{_restart_suffix()}")
             elif killed:
                 fe_msg.setText("已终止安装，当前前端版本保持不变")
@@ -1104,6 +1283,7 @@ def register(app, panel) -> None:
             _load_frontend(fetch_list=False)
         else:
             if ok:
+                changelog.record_torch_change(cfg, old_desc, target)
                 to_msg.setText(f"已安装 Torch {target}，{_restart_suffix()}")
             elif killed:
                 to_msg.setText("已终止安装，当前环境可能未变化，可点「刷新列表」重新检测")
@@ -1112,25 +1292,31 @@ def register(app, panel) -> None:
             _load_env()
 
     # ---------- 内核：切换（后台执行 checkout） ----------
-    def _run_checkout(ref: str, ok_notice: str) -> None:
+    def _run_checkout(ref: str, ok_notice: str, action: str = "切换内核版本") -> None:
         if st["busy"] or pip["busy"] or not (st["is_repo"] and st["git_ok"]):
             return
         st["busy"] = True
         _set_status("正在切换版本，请稍候…")
         _apply_enabled()
+        comfy_dir = _cur_comfy_dir()
+        git_exe = _cur_git_exe()
         bg.run(
             lambda: _snapshot_guard(cfg, f"内核切换前保护（{ref[:12]}）",
                                     lambda: _do_checkout(comfy_dir, ref, git_exe)),
-            lambda res: _after_checkout(res, ok_notice),
-            lambda err: _after_checkout({"rc": 1, "out": "", "prev": ""}, ok_notice),
+            lambda res: _after_checkout(res, ok_notice, action, ref),
+            lambda err: _after_checkout({"rc": 1, "out": "", "prev": ""}, ok_notice, action, ref),
         )
 
-    def _after_checkout(res: dict, ok_notice: str) -> None:
+    def _after_checkout(res: dict, ok_notice: str,
+                        action: str = "切换内核版本", target_ref: str = "") -> None:
         if not isinstance(res, dict):
             res = {"rc": 1, "out": "", "prev": ""}
         st["busy"] = False
         prev = str(res.get("prev") or "")
         if res.get("rc") == 0:
+            changelog.record_core_change(
+                cfg, action, res.get("before") or {}, res.get("after") or {}, target_ref,
+            )
             if prev:
                 st["prev"] = prev
             _load_info(notice=f"{ok_notice}，{_restart_suffix()}")
@@ -1283,13 +1469,16 @@ def register(app, panel) -> None:
         tab_main_accel.setChecked(which == "accel")
 
     def _switch_main_tab(which: str) -> None:
-        if st["busy"] or fe["busy"] or to["busy"] or pip["busy"]:
+        if pip["busy"] or snap["busy"]:
             _sync_main_tabs(st["tab"])
             return
         st["tab"] = which
         _sync_main_tabs(which)
         stack.setCurrentIndex(_TAB_INDEX[which])
-        if which == "frontend" and not fe["loaded"] and not fe["busy"]:
+        if which == "kernel":
+            if st.pop("need_reload", False) and not st["busy"] and not pip["busy"]:
+                _load_info()
+        elif which == "frontend" and not fe["loaded"] and not fe["busy"]:
             _load_frontend()
         elif which == "torch" and not to["loaded"] and not to["busy"]:
             _load_env()
@@ -1297,21 +1486,28 @@ def register(app, panel) -> None:
             handler = getattr(accel_page, "_accel_page", None)
             if handler is not None and not handler.st.get("busy"):
                 handler.refresh()
+        _apply_enabled()
 
     def _on_refresh_top() -> None:
-        if st["busy"] or fe["busy"] or to["busy"] or pip["busy"]:
+        if pip["busy"] or snap["busy"]:
             return
         cur = st["tab"]
         if cur == "kernel":
+            if st["busy"]:
+                return
             _load_info(notice="已刷新版本信息")
         elif cur == "frontend":
+            if fe["busy"]:
+                return
             _load_frontend(fetch_list=True)
+        elif cur == "torch":
+            if to["busy"]:
+                return
+            _load_env()
         elif cur == "accel":
             handler = getattr(accel_page, "_accel_page", None)
             if handler is not None:
                 handler.refresh()
-        else:
-            _load_env()
 
     def _on_abort() -> None:
         if snap["busy"]:
@@ -1506,6 +1702,8 @@ def register(app, panel) -> None:
         st["busy"] = True
         _set_status("正在检查更新…")
         _apply_enabled()
+        comfy_dir = _cur_comfy_dir()
+        git_exe = _cur_git_exe()
         bg.run(
             lambda: _do_fetch(comfy_dir, git_exe),
             _after_fetch,
@@ -1539,6 +1737,8 @@ def register(app, panel) -> None:
         st["busy"] = True
         _set_status("正在切回主分支并更新，请稍候…")
         _apply_enabled()
+        comfy_dir = _cur_comfy_dir()
+        git_exe = _cur_git_exe()
         bg.run(
             lambda: _snapshot_guard(cfg, "内核更新前保护（回主分支）",
                                     lambda: _do_update_main(comfy_dir, git_exe)),
@@ -1555,6 +1755,9 @@ def register(app, panel) -> None:
             st["prev"] = prev
         if res.get("rc") == 0:
             br = str(res.get("branch") or "master")
+            changelog.record_core_change(
+                cfg, "更新内核到主分支最新", res.get("before") or {}, res.get("after") or {}, br,
+            )
             _load_info(notice=f"已切回主分支 {br} 并更新到最新，{_restart_suffix()}")
             return
         _apply_enabled()
@@ -1594,7 +1797,7 @@ def register(app, panel) -> None:
             f"确定回到切换前的版本（{prev}）吗？\n\n操作前请先停止 ComfyUI。",
         ):
             return
-        _run_checkout(prev, f"已返回切换前版本 {prev}")
+        _run_checkout(prev, f"已返回切换前版本 {prev}", "返回切换前版本")
 
     # ---------- 信号连接 ----------
     tab_main_kernel.clicked.connect(lambda: _switch_main_tab("kernel"))
@@ -1680,6 +1883,67 @@ def register(app, panel) -> None:
                 pass
 
     panel._on_theme_changed = _on_theme_changed
+
+    def _on_root_changed() -> None:
+        st["seq"] = int(st.get("seq") or 0) + 1
+        fe["seq"] = int(fe.get("seq") or 0) + 1
+        to["seq"] = int(to.get("seq") or 0) + 1
+        st["is_repo"] = False
+        st["git_ok"] = False
+        st["branch"] = ""
+        st["head"] = {}
+        st["tags"] = []
+        st["history"] = []
+        st["branches"] = []
+        st["remote"] = ""
+        st["upstream"] = None
+        st["prev"] = ""
+        st["selected"] = None
+        st["page"] = 1
+        st["need_reload"] = True
+        fe["loaded"] = False
+        fe["versions"] = []
+        fe["installed"] = ""
+        fe["required"] = ""
+        fe["selected"] = None
+        fe["page"] = 1
+        to["loaded"] = False
+        to["selected"] = None
+        to["torch_version"] = ""
+        to["cuda"] = ""
+        to["xformers"] = ""
+        to["checked_at"] = ""
+        to["error"] = ""
+
+        rows["branch"].setText("检测中…")
+        rows["head"].setText("检测中…")
+        rows["head"].setToolTip("")
+        rows["upstream"].setText("检测中…")
+        fe_msg.setText("检测中…")
+        to_msg.setText("检测中…")
+        _render_table()
+        _fe_render()
+        _to_render()
+        _apply_enabled()
+
+        fn = getattr(accel_page, "_on_root_changed", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if pip["busy"] or st["busy"] or fe["busy"] or to["busy"]:
+            return
+        cur = st["tab"]
+        if cur == "kernel":
+            _load_info()
+        elif cur == "frontend":
+            _load_frontend()
+        elif cur == "torch":
+            _load_env()
+
+    panel._on_root_changed = _on_root_changed
 
     _apply_enabled()
     plugin.on_first_show(panel, _load_info)

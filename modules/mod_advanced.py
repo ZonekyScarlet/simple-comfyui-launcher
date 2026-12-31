@@ -7,6 +7,7 @@ import threading
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -25,6 +26,7 @@ from core import config as config_mod
 from core import envs, hardware, plugin, runtime
 from core.bg import Bg
 from core.ui import card as _card
+from core.ui import comfy_running as _comfy_running
 from core.ui import confirm as _confirm
 from core.ui import h2 as _h2
 from core.ui import info as _info
@@ -515,6 +517,8 @@ def register(app, panel) -> None:
         _sync_controls()
         _refresh_preset()
         _save("已恢复默认设置并保存")
+        if hasattr(app, "notify_root_changed"):
+            app.notify_root_changed()
 
     def toggle_collapse(checked: bool) -> None:
         col_body.setVisible(bool(checked))
@@ -601,6 +605,11 @@ def register(app, panel) -> None:
     bl.addWidget(env_card)
     bl.addStretch(1)
 
+    def _on_root_changed() -> None:
+        env_vals[0].setText(str(d.get("comfyui_root", "") or ""))
+
+    panel._on_root_changed = _on_root_changed
+
     def _detect_torch_env():
         r = runtime.detect_torch(cfg)
         if "error" in r:
@@ -656,6 +665,19 @@ def register(app, panel) -> None:
     wizard_btn.setCursor(Qt.PointingHandCursor)
     maint_row.addWidget(wizard_btn)
     bl.addLayout(maint_row)
+
+    # ---------- 清理与卸载（一键清理启动器自身配置与运行数据） ----------
+    cleanup_row = QHBoxLayout()
+    cleanup_row.setSpacing(10)
+    cleanup_row.addWidget(
+        _muted("彻底卸载启动器前，可一键清理本机配置与运行数据（不影响 ComfyUI 本体、模型、插件和工作流）。"),
+        1,
+    )
+    cleanup_btn = QPushButton("一键清理配置")
+    cleanup_btn.setObjectName("CompactStopButton")
+    cleanup_btn.setCursor(Qt.PointingHandCursor)
+    cleanup_row.addWidget(cleanup_btn)
+    bl.addLayout(cleanup_row)
 
     # ======================= 新增逻辑 =======================
     bundle_state: dict[str, object] = {"result": {}}
@@ -715,6 +737,8 @@ def register(app, panel) -> None:
         _save("已接管旧整合包路径并保存")
         bundle_info.setText(f"已接管：{d['comfyui_root']}　仅修改路径配置，重启 ComfyUI 后生效；可点「切回上一套」恢复。")
         _sync_back_btn()
+        if hasattr(app, "notify_root_changed"):
+            app.notify_root_changed()
 
     def _switch_back() -> None:
         if not prev_paths.get("comfyui_root"):
@@ -727,6 +751,8 @@ def register(app, panel) -> None:
         d["bundle_previous"] = dict(prev_paths)
         _save("已切回上一套路径并保存")
         bundle_info.setText(f"已切回上一套：{d['comfyui_root']}　重启 ComfyUI 后生效。")
+        if hasattr(app, "notify_root_changed"):
+            app.notify_root_changed()
 
     def _open_wizard() -> None:
         try:
@@ -735,11 +761,57 @@ def register(app, panel) -> None:
         except Exception as e:  # noqa: BLE001
             _set_status(f"体检向导打开失败：{e}")
 
+    def _on_cleanup_launcher() -> None:
+        port = int(d.get("port", 8188) or 8188)
+        if _comfy_running(app, port):
+            _info(
+                panel, "无法清理",
+                "请先停止 ComfyUI 后再执行清理，以免日志或数据库文件被占用。",
+            )
+            return
+        paths = config_mod.launcher_data_paths(cfg)
+        if not paths:
+            _info(panel, "一键清理配置", "没有找到需要清理的启动器配置与运行数据。")
+            return
+        nl = chr(10)
+        lines = nl.join(f"· {p}" for p in paths)
+        msg = (
+            "将删除以下启动器自身的配置与运行数据：" + nl + nl
+            + lines + nl + nl
+            + "仅清理启动器自身配置与数据，绝不改动 ComfyUI 本体、模型、插件和工作流。" + nl
+            + "清理完成后启动器会自动退出，确定继续吗？"
+        )
+        if not _confirm(panel, "一键清理启动器配置", msg, default_yes=False):
+            return
+        res = config_mod.cleanup_launcher_data(cfg)
+        try:
+            app._skip_save_on_close = True
+        except Exception:  # noqa: BLE001
+            pass
+        removed = res.get("removed") or []
+        failed = res.get("failed") or []
+        if not failed:
+            _info(
+                panel, "清理完成",
+                "已清理全部启动器配置与运行数据。点击「知道了」后启动器将自动退出，"
+                "随后直接删除启动器 exe 文件即可完成彻底卸载。",
+            )
+        else:
+            fail_lines = nl.join(f"· {p}" for p in failed)
+            _info(
+                panel, "清理完成（部分失败）",
+                f"已清理 {len(removed)} 项，但以下文件被占用无法删除，请关闭占用后手动删除：{nl}{nl}{fail_lines}",
+            )
+        inst = QApplication.instance()
+        if inst is not None:
+            inst.quit()
+
     # ---------- 新增信号连接 ----------
     bundle_header.toggled.connect(_toggle_bundle)
     bundle_choose.clicked.connect(_choose_bundle)
     bundle_take.clicked.connect(_takeover)
     bundle_back.clicked.connect(_switch_back)
     wizard_btn.clicked.connect(_open_wizard)
+    cleanup_btn.clicked.connect(_on_cleanup_launcher)
     bundle_take.setEnabled(False)
     _sync_back_btn()

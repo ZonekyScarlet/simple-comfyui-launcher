@@ -15,6 +15,7 @@ hidden_imports = [
     "core.diag",
     "core.updater",
     "core.gitops",
+    "core.changelog",
     "modules.mod_library", "modules.mod_accel", "modules.mod_gallery",
     "core.snapshots", "core.healthcheck", "core.hardware", "core.wizard",
     "core.downloader", "core.hf_market", "core.workflow", "core.accel", "core.gallery_index",
@@ -27,7 +28,7 @@ excludes = [
     "PySide6.QtQuickControls2",
     "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.Qt3DInput", "PySide6.Qt3DLogic",
     "PySide6.Qt3DExtras", "PySide6.Qt3DAnimation",
-    "PySide6.QtMultimediaWidgets", "PySide6.QtSpatialAudio",
+    "PySide6.QtMultimediaWidgets", "PySide6.QtSpatialAudio", "PySide6.QtMultimedia", "PySide6.QtNetwork",
     "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtGraphs",
     "PySide6.QtPdf", "PySide6.QtPdfWidgets", "PySide6.QtSql",
     "PySide6.QtTest", "PySide6.QtDesigner", "PySide6.QtHelp",
@@ -58,6 +59,59 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+
+# 后置过滤：剔除 PySide6 中用不到的组件（统一按小写、/ 分隔的 dest 匹配），无损压体积且不启用 UPX
+_QT_DROP_BASENAME_PREFIXES = (
+    "qt6multimedia", "qtmultimedia", "qt6quick", "qt6qml", "qt6opengl",
+    "qt6pdf", "qt6network", "qtnetwork", "qt6svg", "qt6virtualkeyboard",
+)
+_QT_DROP_BASENAME_EXACT = {"opengl32sw.dll"}
+_QT_DROP_BASENAME_FFMPEG = ("avcodec-", "avformat-", "avutil-", "swscale-", "swresample-")
+_QT_DROP_DIR_PREFIXES = (
+    "plugins/multimedia/", "plugins/tls/", "plugins/networkinformation/",
+)
+_QT_DROP_PLUGIN_FILES = (
+    "plugins/imageformats/qpdf.dll",
+    "plugins/iconengines/qsvgicon.dll",
+    "plugins/imageformats/qsvg.dll",
+    "plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+    "plugins/generic/qtuiotouchplugin.dll",
+    "plugins/platforms/qdirect2d.dll",
+    "plugins/platforms/qoffscreen.dll",
+    "plugins/platforms/qminimal.dll",
+    "plugins/imageformats/qtiff.dll",
+    "plugins/imageformats/qicns.dll",
+    "plugins/imageformats/qtga.dll",
+    "plugins/imageformats/qwbmp.dll",
+)
+
+
+def _drop_pyside6_asset(dest: str) -> bool:
+    d = str(dest or "").replace("\\", "/").lower()
+    if not d:
+        return False
+    base = d.rsplit("/", 1)[-1]
+    if base in _QT_DROP_BASENAME_EXACT or base.startswith(_QT_DROP_BASENAME_PREFIXES):
+        return True
+    if base.startswith(_QT_DROP_BASENAME_FFMPEG):
+        return True
+    if any(prefix in d for prefix in _QT_DROP_DIR_PREFIXES):
+        return True
+    if any(d == p or d.endswith("/" + p) for p in _QT_DROP_PLUGIN_FILES):
+        return True
+    # 翻译文件只保留文件名包含 zh_cn 的 .qm
+    if "pyside6/translations/" in d and base.endswith(".qm") and "zh_cn" not in base:
+        return True
+    return False
+
+
+def _prune_assets(entries):
+    return [entry for entry in entries if not _drop_pyside6_asset(entry[0])]
+
+
+a.binaries = _prune_assets(a.binaries)
+a.datas = _prune_assets(a.datas)
+
 pyz = PYZ(a.pure)
 
 # 启动画面脚本注入 Apple 风格 60fps 动画（淡入淡出、圆角进度条缓动、流光扫光、呼吸加载点与动态文案 RPC）

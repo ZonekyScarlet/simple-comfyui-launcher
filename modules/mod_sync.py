@@ -356,4 +356,19 @@ def register(app, panel) -> None:
         else:
             _check_current_only()
 
+    def _on_root_changed() -> None:
+        if st["busy_check"] or st["busy_sync"]:
+            return
+        st["current"] = None
+        st["diff"] = None
+        _apply_current(None)
+        _fill_table(None)
+        _refresh_buttons()
+        auto_check = bool(sync_cfg.get("auto_check", True)) and bool(sync_cfg.get("feed_url"))
+        if auto_check:
+            _on_check(silent=True)
+        else:
+            _check_current_only()
+
+    panel._on_root_changed = _on_root_changed
     plugin.on_first_show(panel, _first_show)

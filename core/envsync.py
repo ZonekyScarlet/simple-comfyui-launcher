@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from core import gitops
+from core import changelog, gitops
 
 SCHEMA = 1
 
@@ -544,4 +544,5 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
             out_res["core"] = "ok" if rc == 0 else "failed"
         except Exception:  # noqa: BLE001
             out_res["core"] = "failed"
+    changelog.record_env_sync(cfg, target, diff, out_res)
     return out_res

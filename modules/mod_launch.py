@@ -87,9 +87,11 @@ def register(app, panel) -> None:
     lay.setSpacing(14)
     cfg = app.config
     d = cfg.get("defaults", {})
-    root = Path(d.get("comfyui_root", ""))
     port = int(d.get("port", 8188))
     pal_box = [branding.palette_for(branding.theme_key(cfg))]
+
+    def _cur_root() -> Path:
+        return Path(str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or ""))
 
     # ---------- 顶部横幅：Apple 大标题 + 右侧资源面板 ----------
     hero = QFrame()
@@ -170,23 +172,23 @@ def register(app, panel) -> None:
     grid.setHorizontalSpacing(10)
     grid.setVerticalSpacing(12)
     grid.setRowStretch(3, 1)
-    comfy_dir = root / "ComfyUI"
-    models_dir = comfy_dir / "models"
     dirs = [
-        ("主目录", root),
-        ("插件目录", comfy_dir / "custom_nodes"),
-        ("模型目录", models_dir),
-        ("输入目录", comfy_dir / "input"),
-        ("输出目录", comfy_dir / "output"),
-        ("UNet 模型目录", models_dir / "diffusion_models"),
-        ("LoRA 目录", models_dir / "loras"),
+        ("主目录", []),
+        ("插件目录", ["ComfyUI", "custom_nodes"]),
+        ("模型目录", ["ComfyUI", "models"]),
+        ("输入目录", ["ComfyUI", "input"]),
+        ("输出目录", ["ComfyUI", "output"]),
+        ("UNet 模型目录", ["ComfyUI", "models", "diffusion_models"]),
+        ("LoRA 目录", ["ComfyUI", "models", "loras"]),
     ]
-    for idx, (label, path) in enumerate(dirs):
+    for idx, (label, parts) in enumerate(dirs):
         b = QPushButton(f"{label}    ›")
         b.setObjectName("DirItem")
         b.setCursor(Qt.PointingHandCursor)
         b.setMinimumHeight(52)
-        b.clicked.connect(lambda checked=False, p=path: _open_path(p))
+        b.clicked.connect(
+            lambda checked=False, segs=tuple(parts): _open_path(_cur_root().joinpath(*segs))
+        )
         grid.addWidget(b, idx // 3, idx % 3)
 
     path_box = QWidget()
@@ -216,7 +218,10 @@ def register(app, panel) -> None:
                     panel, "已自动定位整合包根目录",
                     f"所选目录不是整合包根目录，已自动调整为：\n{d['comfyui_root']}",
                 )
-            _refresh_preflight()
+            if hasattr(app, "notify_root_changed"):
+                app.notify_root_changed()
+            else:
+                _reload_for_root()
 
     path_btn.clicked.connect(_choose_root)
     path_row.addWidget(path_lbl)
@@ -290,8 +295,8 @@ def register(app, panel) -> None:
     # ---------- 底部：精简运行环境摘要 ----------
     env_summary = QLabel()
     env_summary.setObjectName("EnvSummary")
-    env_summary.setWordWrap(True)
-    env_summary.setToolTip(f"整合包路径：{root}")
+    env_summary.setWordWrap(False)
+    env_summary.setToolTip(f"整合包路径：{_cur_root()}")
     lay.addWidget(env_summary)
 
     # ---------- 启动预检卡（默认隐藏，预检失败才出现） ----------
@@ -470,28 +475,67 @@ def register(app, panel) -> None:
     cross_text = dict(runtime.CROSS_MODES).get(str(d.get("cross_attn", "auto")).lower(), "自动")
     prec_text = dict(runtime.PREC_MODES).get(str(d.get("prec_mode", "auto")).lower(), "自动")
     torch_text = "检测中…"
+    torch_result: dict = {}
+    torch_done = {"v": False}
+    torch_seq = {"v": 0}
+
+    def _start_torch_detect() -> None:
+        seq = torch_seq["v"] + 1
+        torch_seq["v"] = seq
+
+        def _work() -> None:
+            res = runtime.detect_torch(cfg)
+            if torch_seq["v"] == seq:
+                torch_result.clear()
+                torch_result.update(res)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    _VRAM_SHORT = {
+        "normalvram（默认）": "显存默认",
+        "highvram": "高显存",
+        "lowvram": "低显存",
+        "novram": "极低显存",
+    }
 
     def _update_summary():
+        env = envs.current_env(cfg)
+        env_name = {"amd": "AMD", "intel": "Intel"}.get(env, "NVIDIA")
         env_txt = {
             "amd": "AMD（部分 CUDA 专属功能不可用）",
             "intel": "Intel（部分 CUDA 专属功能不可用）",
-        }.get(envs.current_env(cfg), "NVIDIA")
+        }.get(env, "NVIDIA")
+        short_gpu = gpu_text
+        for prefix in ("NVIDIA GeForce ", "AMD Radeon "):
+            if short_gpu.startswith(prefix):
+                short_gpu = short_gpu[len(prefix):]
+                break
+        short_gpu = short_gpu.replace(" · ", " ")
+        vram_short = _VRAM_SHORT.get(vram_text, vram_text)
+        env_prefix = "" if env == "nvidia" else f"{env_name} · "
         env_summary.setText(
-            f"运行环境：{env_txt}   ·   显卡：{gpu_text}   ·   显存优化：{vram_text}   ·   "
-            f"Cross-Attention：{cross_text}   ·   计算精度：{prec_text}   ·   PyTorch：{torch_text}"
+            f"{env_prefix}{short_gpu} · PyTorch {torch_text} · {vram_short}"
         )
         env_summary.setToolTip(
-            f"整合包路径：{root}\n运行环境：{env_txt}\n显卡：{gpu_text}\n显存优化：{vram_text}\n"
+            f"整合包路径：{_cur_root()}\n运行环境：{env_txt}\n显卡：{gpu_text}\n显存优化：{vram_text}\n"
             f"Cross-Attention：{cross_text}\n计算精度：{prec_text}\nPyTorch：{torch_text}"
         )
 
+    def _reload_for_root() -> None:
+        nonlocal torch_text
+        path_edit.setText(str(_cur_root()))
+        torch_result.clear()
+        torch_done["v"] = False
+        torch_text = "检测中…"
+        _update_summary()
+        _start_torch_detect()
+        _refresh_preflight()
+
     _update_summary()
-    torch_result: dict = {}
-    threading.Thread(target=lambda: torch_result.update(runtime.detect_torch(cfg)), daemon=True).start()
+    _start_torch_detect()
 
     # ---------- 状态刷新 ----------
     last_state: dict[str, str | None] = {"s": None}
-    torch_done = {"v": False}
 
     def open_browser():
         p = int(cfg.get("defaults", {}).get("port", 8188) or 8188)
@@ -579,6 +623,7 @@ def register(app, panel) -> None:
         dot.setStyleSheet(f"background-color: {_status_color(app.proc.state, pal_box[0])}; border-radius: 5px;")
 
     panel._on_theme_changed = _on_theme_changed
+    panel._on_root_changed = _reload_for_root
 
     timer = QTimer(panel)
     timer.timeout.connect(refresh)

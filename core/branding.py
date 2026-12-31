@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication
 
+from core import config as config_mod
 from core.config import resource_path
 
 # ---------------------------------------------------------------------------
@@ -248,6 +250,38 @@ QMainWindow, QWidget#Root { background: __BG__; }
 QFrame#Sidebar {
     background: __SIDEBAR_BG__;
     border-right: 1px solid __SIDEBAR_BORDER__;
+}
+QFrame#TitleBar {
+    background: __BG__;
+    border: none;
+    border-bottom: 1px solid __SIDEBAR_BORDER__;
+}
+QLabel#TitleBarTitle { font-size: 12px; font-weight: 600; color: __TEXT__; }
+QPushButton#TitleBarSkinBtn, QPushButton#TitleBarBtn {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: __TEXT__;
+}
+QPushButton#TitleBarSkinBtn:hover, QPushButton#TitleBarBtn:hover {
+    background: __NAV_HOVER_BG__;
+    color: __TEXT__;
+}
+QPushButton#TitleBarSkinBtn:pressed, QPushButton#TitleBarBtn:pressed {
+    background: __NAV_HOVER_BG__;
+    color: __TEXT__;
+}
+QPushButton#TitleBarCloseBtn {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 0;
+    color: __TEXT__;
+}
+QPushButton#TitleBarCloseBtn:hover {
+    background: #e81123;
+    color: #ffffff;
 }
 QLabel#ProductName { font-size: 14px; font-weight: 600; color: __SIDEBAR_TEXT__; }
 QLabel#CompanyName { font-size: 11px; color: __SIDEBAR_MUTED__; }
@@ -779,6 +813,55 @@ def apply_theme(app, cfg: dict) -> None:
     app.setStyleSheet(build_qss(cfg))
 
 
+def switch_theme(app, key: str) -> bool:
+    """切换并持久化外观主题，同时刷新标题栏、导航图标与各页配色。"""
+    if key not in THEME_PALETTES:
+        return False
+    cfg = app.config
+    b = cfg.setdefault("branding", {})
+    if not isinstance(b, dict):
+        b = {}
+        cfg["branding"] = b
+    b["theme"] = key
+    config_mod.save_config(cfg)
+    inst = QApplication.instance()
+    if inst is not None:
+        inst.setStyleSheet(build_qss(cfg))
+    apply_titlebar(app, cfg)
+    for name in ("_refresh_nav_icons", "_refresh_titlebar_icons"):
+        fn = getattr(app, name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+    for pg in (getattr(app, "pages", None) or []):
+        panel = pg.get("panel") if isinstance(pg, dict) else None
+        fn = getattr(panel, "_on_theme_changed", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+    return True
+
+
+def swatch_icon(hex_color: str) -> QIcon:
+    """自绘 12x12 圆角色块，供右上角皮肤菜单展示主题色。"""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+
+    pm = QPixmap(12, 12)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(hex_color))
+    p.drawRoundedRect(QRectF(1, 1, 10, 10), 3, 3)
+    p.end()
+    return QIcon(pm)
+
+
 def _win_colorref(hex_color: str, fallback: str) -> int:
     """把 #RRGGBB 转为 Windows COLORREF（0x00BBGGRR）。"""
     v = str(hex_color or "").strip().lstrip("#")
@@ -799,6 +882,7 @@ def apply_titlebar(window, cfg: dict) -> None:
     - 33 窗口圆角偏好（DWMWCP_ROUND = 2）
     - 34 窗口边框色、35 标题栏底色、36 标题文字色
     非 Windows 或旧系统不支持时静默跳过，不影响其余功能。
+    无边框自绘标题栏下 DWM 属性不生效也不报错，保持静默兼容。
     """
     try:
         import ctypes
@@ -886,10 +970,23 @@ def nav_icon(name: str, color: str) -> QIcon:
         _ln(6.8, 11.0, 4, 13.8)
         _ln(6.8, 16.6, 4, 13.8)
     elif name == "skins":
-        p.drawEllipse(QRectF(3.5, 3.5, 13, 13))
-        p.drawEllipse(QRectF(6.8, 6.8, 2.1, 2.1))
-        p.drawEllipse(QRectF(11.3, 6.8, 2.1, 2.1))
-        p.drawEllipse(QRectF(8.8, 11.2, 2.6, 2.6))
+        from PySide6.QtGui import QPainterPath
+
+        path = QPainterPath()
+        path.moveTo(7.5, 3.8)
+        path.quadTo(10.0, 6.4, 12.5, 3.8)
+        path.lineTo(14.6, 4.4)
+        path.lineTo(17.4, 7.2)
+        path.lineTo(15.2, 9.5)
+        path.lineTo(13.8, 8.3)
+        path.lineTo(13.8, 16.3)
+        path.lineTo(6.2, 16.3)
+        path.lineTo(6.2, 8.3)
+        path.lineTo(4.8, 9.5)
+        path.lineTo(2.6, 7.2)
+        path.lineTo(5.4, 4.4)
+        path.closeSubpath()
+        p.drawPath(path)
     elif name == "advanced":
         p.drawEllipse(QRectF(6.5, 6.5, 7, 7))
         for a in range(0, 360, 45):

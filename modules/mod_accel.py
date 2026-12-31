@@ -176,6 +176,11 @@ class _AccelPage:
         self.status_lbl.setText(text)
 
     # ---------------- 检测与表格 ----------------
+    def on_root_changed(self) -> None:
+        if self.st["busy"] or self.st["installing"]:
+            return
+        self.refresh()
+
     def refresh(self) -> None:
         if self.st["busy"] or self.st["installing"]:
             return
@@ -329,3 +334,4 @@ def register(app, panel) -> None:
     page = _AccelPage(app, panel)  # 持有引用，避免后台任务与定时器被回收
     panel._accel_page = page
     panel._on_theme_changed = page.apply_theme
+    panel._on_root_changed = page.on_root_changed

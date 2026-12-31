@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -131,3 +132,65 @@ def runtime_dir(cfg: dict) -> Path:
     root = Path(cfg.get("defaults", {}).get("comfyui_root", ""))
     d = root / "_launcher"
     return d
+
+
+def _on_rm_error(func, path, _exc_info) -> None:
+    """Windows 只读文件删除失败时先去掉只读属性再重试。"""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def launcher_data_paths(cfg: dict) -> list[Path]:
+    """列出「一键清理配置」会清理的启动器自身数据路径（去重，仅返回当前存在的项）。"""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(_app_data_dir())
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([
+            exe_dir / "config.json",
+            exe_dir / "_launcher",
+            exe_dir / "launcher_update.bat",
+        ])
+    root_s = str((cfg.get("defaults") or {}).get("comfyui_root", "") or "").strip()
+    if root_s:
+        root = Path(root_s)
+        candidates.extend([
+            root / "_launcher",
+            root / "launcher_error.json",
+        ])
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        try:
+            key = os.path.normcase(os.path.normpath(str(p)))
+        except Exception:  # noqa: BLE001
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if p.exists() or p.is_symlink():
+                out.append(p)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def cleanup_launcher_data(cfg: dict) -> dict:
+    """清理启动器自身配置与运行数据（绝不触碰 ComfyUI 本体、模型、插件或工作流）。"""
+    removed: list[str] = []
+    failed: list[str] = []
+    for p in launcher_data_paths(cfg):
+        try:
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p, onerror=_on_rm_error)
+            else:
+                try:
+                    os.chmod(p, stat.S_IWRITE)
+                except Exception:  # noqa: BLE001
+                    pass
+                p.unlink()
+            removed.append(str(p))
+        except Exception:  # noqa: BLE001
+            failed.append(str(p))
+    return {"removed": removed, "failed": failed}

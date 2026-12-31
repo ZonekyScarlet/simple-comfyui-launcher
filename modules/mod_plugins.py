@@ -1,20 +1,24 @@
 """插件管理：小珠光风格五段式布局（顶栏 / 统计卡 / 筛选 / 批量操作条 / 九列表格）。
 
 保留全部原有能力：刷新、安装新扩展、检查更新、更新全部、单个与批量更新、
-启用/禁用、卸载（移到回收目录）。耗时操作全部在后台线程执行，结果经 Bg 交回主线程；
+启用/禁用、卸载（直接永久删除）。耗时操作全部在后台线程执行，结果经 Bg 交回主线程；
 面向不懂代码的学生：报错只给中文友好提示，不展示 traceback / 原始命令输出。
 """
 from __future__ import annotations
 
 import concurrent.futures as cf
 import os
+import queue
 import re
 import shutil
+import stat
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSize, Qt, QUrl
+from PySide6.QtCore import QPoint, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,6 +30,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -33,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, gitops, plugin, snapshots, ui
+from core import branding, changelog, gitops, plugin, snapshots, ui
 from core.bg import Bg as _Bg
 
 TITLE = "插件管理"
@@ -242,6 +247,28 @@ def _repo_name(url: str) -> str:
     return last
 
 
+def _plugin_git_state(path: str, git_exe: str) -> dict:
+    """读取插件当前提交信息与远端地址；读取失败时字段留空，不抛异常。"""
+    info = {"hash": "", "short": "", "date": "", "subject": "", "branch": "", "url": ""}
+    try:
+        p = Path(path)
+        exe = str(git_exe or "").strip() or None
+        head = gitops.head_detail(p, git_exe=exe) or {}
+        info["hash"] = str(head.get("hash") or "")
+        info["short"] = str(head.get("short") or "")
+        info["date"] = str(head.get("date") or "")
+        info["subject"] = str(head.get("subject") or "")
+        branch = gitops.current_branch(p, git_exe=exe)
+        info["branch"] = "" if branch in ("", "HEAD") else branch
+        url = _read_remote_url(p)
+        if not url:
+            url = gitops.remote_url(p, git_exe=exe)
+        info["url"] = url or ""
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
 def _do_update(path: str, git_exe: str) -> dict:
     rc, out = gitops.pull_ff_only(path, timeout=180, git_exe=git_exe)
     return {"rc": rc, "out": out}
@@ -256,56 +283,227 @@ def _snapshot_guard(cfg: dict, reason: str, work) -> dict:
     return work()
 
 
-def _do_update_many(items: list[tuple[str, str]], git_exe: str) -> dict:
+def _do_update_many(cfg: dict, items: list[tuple[str, str]], git_exe: str, on_progress=None) -> dict:
     """串行更新多个插件（避免并发 git 操作冲突），返回成功与失败名单。"""
     ok, failed = [], []
-    for name, path in items:
+    changed: list[dict] = []
+    total = len(items)
+    for i, (name, path) in enumerate(items, 1):
+        before = _plugin_git_state(path, git_exe)
         try:
             res = _do_update(path, git_exe)
         except Exception:  # noqa: BLE001
             res = {"rc": 1, "out": ""}
-        (ok if res.get("rc") == 0 else failed).append(name)
+        if res.get("rc") == 0:
+            ok.append(name)
+            after = _plugin_git_state(path, git_exe)
+            before_hash = str(before.get("hash") or "")
+            after_hash = str(after.get("hash") or "")
+            if (not before_hash) or before_hash != after_hash:
+                changed.append({
+                    "name": name,
+                    "url": str(after.get("url") or before.get("url") or ""),
+                    "before_short": str(before.get("short") or before_hash[:7]),
+                    "after_short": str(after.get("short") or after_hash[:7]),
+                    "after_date": str(after.get("date") or ""),
+                    "after_subject": str(after.get("subject") or ""),
+                    "branch": str(after.get("branch") or before.get("branch") or ""),
+                })
+        else:
+            failed.append(name)
+        if on_progress is not None and total > 0:
+            try:
+                on_progress(int(i * 100 / total), f"正在更新插件（{i}/{total}）：{name}…")
+            except Exception:  # noqa: BLE001
+                pass
+    if changed:
+        changelog.record_plugin_updates(cfg, changed)
     return {"ok": ok, "failed": failed}
 
 
-def _do_checkout(path: Path, commit: str, git_exe: str) -> dict:
+def _do_checkout(cfg: dict, name: str, path: Path, commit: str, git_exe: str) -> dict:
+    before = _plugin_git_state(str(path), git_exe)
+    before_short = str(before.get("short") or before.get("hash") or "")[:7]
+    url = str(before.get("url") or "")
     rc, out = gitops.checkout(path, commit, timeout=90, git_exe=git_exe)
+    if rc == 0:
+        after = _plugin_git_state(str(path), git_exe)
+        after_short = str(after.get("short") or after.get("hash") or "")[:7]
+        changelog.record_plugin_rollback(cfg, name, url, before_short, after_short, str(path))
     return {"rc": rc, "out": out}
 
 
-def _do_install(url: str, dest: Path, git_exe: str) -> dict:
+def _parse_git_progress(seg: str, emit) -> None:
+    """解析 git clone 的单段 stderr 进度文本，回调 (pct, stage_text)。"""
+    s = seg.strip()
+    if not s:
+        return
+    if "Counting objects" in s or "Compressing objects" in s:
+        emit(8, "正在连接仓库并统计对象…")
+        return
+    m = re.search(r"Receiving objects:\s*(\d+)%", s)
+    if m:
+        n = min(100, max(0, int(m.group(1))))
+        emit(int(10 + n * 0.75), f"正在下载扩展对象 {n}%…")
+        return
+    m = re.search(r"Resolving deltas:\s*(\d+)%", s)
+    if m:
+        n = min(100, max(0, int(m.group(1))))
+        emit(int(85 + n * 0.13), f"正在解压整理 {n}%…")
+        return
+    m = re.search(r"Updating files:\s*(\d+)%", s)
+    if m:
+        n = min(100, max(0, int(m.group(1))))
+        emit(int(90 + n * 0.09), f"正在写入文件 {n}%…")
+
+
+def _do_install(url: str, dest: Path, git_exe: str, on_progress=None) -> dict:
+    def _emit(pct: int, text: str) -> None:
+        if on_progress is not None:
+            try:
+                on_progress(pct, text)
+            except Exception:  # noqa: BLE001
+                pass
+
+    if not git_exe:
+        return _do_install_fallback(url, dest, git_exe)
+
+    proc = None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [git_exe, "clone", "--progress", "--depth", "1", "--", url, str(dest)]
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(dest.parent),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=0x08000000 if sys.platform == "win32" else 0,
+        )
+    except Exception:  # noqa: BLE001
+        proc = None
+    if proc is None:
+        return _do_install_fallback(url, dest, git_exe)
+
+    seg_q: queue.Queue = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            stream = proc.stderr
+            if stream is not None:
+                pending = ""
+                while True:
+                    chunk = stream.read(256)
+                    if not chunk:
+                        break
+                    pending += chunk.decode("utf-8", errors="replace")
+                    parts = re.split(r"[\r\n]", pending)
+                    pending = parts.pop()
+                    for seg in parts:
+                        if seg.strip():
+                            seg_q.put(seg)
+                if pending.strip():
+                    seg_q.put(pending)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            seg_q.put(None)
+
+    threading.Thread(target=_reader, daemon=True).start()
+    err_lines: list[str] = []
+    deadline = time.monotonic() + 300
+    timed_out = False
+    while True:
+        if time.monotonic() > deadline:
+            timed_out = True
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            break
+        try:
+            seg = seg_q.get(timeout=0.2)
+        except queue.Empty:
+            continue
+        if seg is None:
+            break
+        err_lines.append(seg)
+        _parse_git_progress(seg, _emit)
+    try:
+        rc = proc.wait(timeout=5)
+    except Exception:  # noqa: BLE001
+        rc = 1
+    if not timed_out and rc == 0 and dest.exists():
+        return {"ok": True}
+    try:
+        if dest.exists():
+            shutil.rmtree(dest, onerror=_on_rm_error)
+    except Exception:  # noqa: BLE001
+        pass
+    out = chr(10).join(err_lines[-20:])
+    if timed_out:
+        out = (out + chr(10) + "clone timeout").strip()
+    return {"ok": False, "out": out}
+
+
+def _do_install_fallback(url: str, dest: Path, git_exe: str) -> dict:
     rc, out = gitops.clone(url, dest, depth=1, timeout=300, git_exe=git_exe)
     if rc == 0 and dest.exists():
         return {"ok": True}
     try:
         if dest.exists():
             shutil.rmtree(dest, ignore_errors=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     return {"ok": False, "out": out}
 
 
-def _do_uninstall(src: Path, name: str, trash_dir: Path) -> dict:
-    """不直接删除：移动到 <root>\\_launcher\\trash\\插件卸载_<时间戳>_<name>，学生可恢复。"""
+def _on_rm_error(func, path, _exc_info) -> None:
+    """Windows 只读文件（如 git 对象）删除失败时先去掉只读再重试。"""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _do_uninstall(src: Path, name: str) -> dict:
+    """直接永久删除插件目录，不进入回收站、不保留备份。"""
     try:
-        trash_dir.mkdir(parents=True, exist_ok=True)
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        dest = trash_dir / f"插件卸载_{ts}_{name}"
-        n = 2
-        while dest.exists():
-            dest = trash_dir / f"插件卸载_{ts}_{name}_{n}"
-            n += 1
-        shutil.move(str(src), str(dest))
-        return {"ok": True, "dest": str(dest)}
+        if not src.exists() and not src.is_symlink():
+            return {"ok": True}
+        if src.is_symlink() or src.is_file():
+            os.chmod(src, stat.S_IWRITE)
+            src.unlink()
+        else:
+            shutil.rmtree(src, onerror=_on_rm_error)
+        return {"ok": True}
     except Exception:  # noqa: BLE001
-        return {"ok": False, "msg": "卸载失败，可能正被 ComfyUI 占用，请先停止 ComfyUI 后重试。"}
+        return {"ok": False, "msg": "删除失败，可能正被 ComfyUI 占用，请先停止 ComfyUI 后重试。"}
 
 
-def _do_uninstall_many(items: list[tuple[str, str]], trash_dir: Path) -> dict:
+def _do_uninstall_many(cfg: dict, items: list[tuple[str, str]], on_progress=None) -> dict:
     ok, failed = [], []
-    for name, path in items:
-        res = _do_uninstall(Path(path), name, trash_dir)
-        (ok if res.get("ok") else failed).append(name)
+    removed: list[dict] = []
+    total = len(items)
+    git_exe = gitops.find_git(cfg)
+    for i, (name, path) in enumerate(items, 1):
+        state = _plugin_git_state(path, git_exe)
+        sample = {
+            "name": name,
+            "path": path,
+            "url": str(state.get("url") or ""),
+            "short": str(state.get("short") or state.get("hash") or "")[:7],
+        }
+        res = _do_uninstall(Path(path), name)
+        if res.get("ok"):
+            ok.append(name)
+            removed.append(sample)
+        else:
+            failed.append(name)
+        if on_progress is not None and total > 0:
+            try:
+                on_progress(int(i * 100 / total), f"正在删除插件（{i}/{total}）：{name}…")
+            except Exception:  # noqa: BLE001
+                pass
+    if removed:
+        changelog.record_plugin_uninstall(cfg, removed)
     return {"ok": ok, "failed": failed}
 
 
@@ -317,9 +515,13 @@ def register(app, panel) -> None:
     lay.setSpacing(12)
     cfg = app.config
     d = cfg.get("defaults", {}) or {}
-    root = Path(str(d.get("comfyui_root", "") or ""))
-    custom_dir = root / "ComfyUI" / "custom_nodes"
-    trash_dir = root / "_launcher" / "trash"
+
+    def _cur_root() -> Path:
+        return Path(str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or ""))
+
+    def _cur_custom_dir() -> Path:
+        return _cur_root() / "ComfyUI" / "custom_nodes"
+
     port = int(d.get("port", 8188) or 8188)
     pal = branding.palette_for(branding.theme_key(cfg))
 
@@ -508,6 +710,34 @@ def register(app, panel) -> None:
     status_lbl.setObjectName("Muted")
     lay.addWidget(status_lbl)
 
+    prog_bar = QProgressBar()
+    prog_bar.setObjectName("ResBar")
+    prog_bar.setTextVisible(False)
+    prog_bar.setFixedHeight(6)
+    prog_bar.setRange(0, 100)
+    prog_bar.setValue(0)
+    prog_bar.hide()
+    lay.addWidget(prog_bar)
+
+    prog: dict = {"pct": -1, "text": ""}
+    prog_timer = QTimer(panel)
+    prog_timer.setInterval(100)
+
+    def _poll_prog() -> None:
+        pct = prog.get("pct", -1)
+        if pct < 0:
+            if prog_bar.minimum() != 0 or prog_bar.maximum() != 0:
+                prog_bar.setRange(0, 0)
+        else:
+            if prog_bar.minimum() == 0 and prog_bar.maximum() == 0:
+                prog_bar.setRange(0, 100)
+            prog_bar.setValue(int(pct))
+        txt = str(prog.get("text") or "")
+        if txt and status_lbl.text() != txt:
+            status_lbl.setText(txt)
+
+    prog_timer.timeout.connect(_poll_prog)
+
     bg = _Bg(panel)
     st: dict = {
         "busy": False, "rows": [], "filter": "all", "selected": set(),
@@ -517,6 +747,16 @@ def register(app, panel) -> None:
     # ---------- 小工具 ----------
     def _set_status(text: str) -> None:
         status_lbl.setText(text)
+
+    def _open_plugin_dir(row: dict | None) -> None:
+        if not row:
+            return
+        p = Path(str(row.get("path") or ""))
+        if not p.exists():
+            ui.info(panel, "打开当前插件目录", f"插件目录不存在：{p}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+        _set_status(f"已打开插件目录：{row['name']}")
 
     def _open_git_page(row: dict | None) -> None:
         if not row:
@@ -560,6 +800,9 @@ def register(app, panel) -> None:
         update_all_btn.setEnabled(
             (not busy) and any(r["is_git"] and r.get("behind", 0) > 0 for r in st["rows"])
         )
+        if not busy:
+            prog_timer.stop()
+            prog_bar.hide()
 
     def _update_action_bar() -> None:
         sel = _selected_rows()
@@ -575,7 +818,12 @@ def register(app, panel) -> None:
         if fw is not None and panel.isAncestorOf(fw):
             fw.clearFocus()
         st["busy"] = True
+        prog["pct"] = -1
+        prog["text"] = text
         _set_status(text)
+        prog_bar.setRange(0, 0)
+        prog_bar.show()
+        prog_timer.start(100)
         _apply_buttons()
 
     # ---------- 表格渲染（仅主线程） ----------
@@ -619,96 +867,100 @@ def register(app, panel) -> None:
         table.setColumnWidth(1, 112 if need_two else 62)
         table.setColumnWidth(2, 212 if need_two else 260)
 
+        table.setUpdatesEnabled(False)
         table.blockSignals(True)
-        st["row_btns"] = []
-        st["visible"] = visible
-        table.setRowCount(0)
-        table.setRowCount(len(visible))
-        for row_i, r in enumerate(visible):
-            c0 = QTableWidgetItem()
-            c0.setFlags(c0.flags() | Qt.ItemIsUserCheckable)
-            c0.setCheckState(Qt.Checked if r["dir_name"] in st["selected"] else Qt.Unchecked)
-            c0.setData(Qt.UserRole, r["dir_name"])
-            table.setItem(row_i, 0, c0)
+        try:
+            st["row_btns"] = []
+            st["visible"] = visible
+            table.setRowCount(0)
+            table.setRowCount(len(visible))
+            for row_i, r in enumerate(visible):
+                c0 = QTableWidgetItem()
+                c0.setFlags(c0.flags() | Qt.ItemIsUserCheckable)
+                c0.setCheckState(Qt.Checked if r["dir_name"] in st["selected"] else Qt.Unchecked)
+                c0.setData(Qt.UserRole, r["dir_name"])
+                table.setItem(row_i, 0, c0)
 
-            acts: list[QPushButton] = []
-            if r["is_git"] and r.get("behind", 0) > 0:
-                ubtn = QPushButton("更新")
-                ubtn.setObjectName("RowUpdateBtn")
-                ubtn.setCursor(Qt.PointingHandCursor)
-                ubtn.setFixedSize(48, 24)
-                ubtn.setEnabled(not st["busy"])
-                ubtn.setToolTip(f"更新 {r['name']}")
-                ubtn.clicked.connect(lambda checked=False, row=r: _on_update_one(row))
-                acts.append(ubtn)
-            prev_commit = prev_map.get(r["dir_name"]) if r["is_git"] else ""
-            if prev_commit:
-                rbtn = QPushButton("回退")
-                rbtn.setObjectName("RowUpdateBtn")
-                rbtn.setCursor(Qt.PointingHandCursor)
-                rbtn.setFixedSize(48, 24)
-                rbtn.setEnabled(not st["busy"])
-                rbtn.setToolTip(f"把 {r['name']} 回退到更新前的版本 {str(prev_commit)[:7]}")
-                rbtn.clicked.connect(lambda checked=False, row=r, c=prev_commit: _on_rollback(row, c))
-                acts.append(rbtn)
-            if acts:
-                holder = QWidget()
-                hl = QHBoxLayout(holder)
-                hl.setContentsMargins(0, 0, 0, 0)
-                hl.setSpacing(4)
-                hl.setAlignment(Qt.AlignCenter)
-                for b in acts:
-                    hl.addWidget(b)
-                holder.setStyleSheet("background: transparent; border: none;")
-                table.setCellWidget(row_i, 1, holder)
-                st["row_btns"].extend(acts)
+                acts: list[QPushButton] = []
+                if r["is_git"] and r.get("behind", 0) > 0:
+                    ubtn = QPushButton("更新")
+                    ubtn.setObjectName("RowUpdateBtn")
+                    ubtn.setCursor(Qt.PointingHandCursor)
+                    ubtn.setFixedSize(48, 24)
+                    ubtn.setEnabled(not st["busy"])
+                    ubtn.setToolTip(f"更新 {r['name']}")
+                    ubtn.clicked.connect(lambda checked=False, row=r: _on_update_one(row))
+                    acts.append(ubtn)
+                prev_commit = prev_map.get(r["dir_name"]) if r["is_git"] else ""
+                if prev_commit:
+                    rbtn = QPushButton("回退")
+                    rbtn.setObjectName("RowUpdateBtn")
+                    rbtn.setCursor(Qt.PointingHandCursor)
+                    rbtn.setFixedSize(48, 24)
+                    rbtn.setEnabled(not st["busy"])
+                    rbtn.setToolTip(f"把 {r['name']} 回退到更新前的版本 {str(prev_commit)[:7]}")
+                    rbtn.clicked.connect(lambda checked=False, row=r, c=prev_commit: _on_rollback(row, c))
+                    acts.append(rbtn)
+                if acts:
+                    holder = QWidget()
+                    hl = QHBoxLayout(holder)
+                    hl.setContentsMargins(0, 0, 0, 0)
+                    hl.setSpacing(4)
+                    hl.setAlignment(Qt.AlignCenter)
+                    for b in acts:
+                        hl.addWidget(b)
+                    holder.setStyleSheet("background: transparent; border: none;")
+                    table.setCellWidget(row_i, 1, holder)
+                    st["row_btns"].extend(acts)
 
-            cur_pal = branding.palette_for(branding.theme_key(cfg))
-            c1 = QTableWidgetItem(r["name"])
-            f = c1.font()
-            f.setBold(True)
-            c1.setFont(f)
-            if r["disabled"]:
-                c1.setForeground(QColor(cur_pal["muted"]))
-            c1.setToolTip(f"{r['status']}\n{r['path']}")
-            table.setItem(row_i, 2, c1)
+                cur_pal = branding.palette_for(branding.theme_key(cfg))
+                c1 = QTableWidgetItem(r["name"])
+                f = c1.font()
+                f.setBold(True)
+                c1.setFont(f)
+                if r["disabled"]:
+                    c1.setForeground(QColor(cur_pal["muted"]))
+                c1.setToolTip(f"{r['status']}\n{r['path']}")
+                table.setItem(row_i, 2, c1)
 
-            if not r["is_git"]:
-                badge, badge_color = "未检查", cur_pal["muted"]
-            elif r.get("behind", 0) > 0:
-                badge, badge_color = "有更新", cur_pal.get("warning", "#ff9500")
-            elif r.get("behind", 0) == 0 and r.get("upstream"):
-                badge, badge_color = "已是最新", cur_pal.get("success", "#34c759")
-            else:
-                badge, badge_color = "未检查", cur_pal["muted"]
-            c2 = QTableWidgetItem(badge)
-            c2.setForeground(QColor(badge_color))
-            c2.setToolTip(r["status"])
-            table.setItem(row_i, 3, c2)
+                if not r["is_git"]:
+                    badge, badge_color = "未检查", cur_pal["muted"]
+                elif r.get("behind", 0) > 0:
+                    badge, badge_color = "有更新", cur_pal.get("warning", "#ff9500")
+                elif r.get("behind", 0) == 0 and r.get("upstream"):
+                    badge, badge_color = "已是最新", cur_pal.get("success", "#34c759")
+                else:
+                    badge, badge_color = "未检查", cur_pal["muted"]
+                c2 = QTableWidgetItem(badge)
+                c2.setForeground(QColor(badge_color))
+                c2.setToolTip(r["status"])
+                table.setItem(row_i, 3, c2)
 
-            c3 = QTableWidgetItem(r.get("updated") or "-")
-            table.setItem(row_i, 4, c3)
-            c4 = QTableWidgetItem(r.get("remote_updated") or "-")
-            table.setItem(row_i, 5, c4)
-            c5 = QTableWidgetItem("Git" if r["is_git"] else "本地")
-            table.setItem(row_i, 6, c5)
+                c3 = QTableWidgetItem(r.get("updated") or "-")
+                table.setItem(row_i, 4, c3)
+                c4 = QTableWidgetItem(r.get("remote_updated") or "-")
+                table.setItem(row_i, 5, c4)
+                c5 = QTableWidgetItem("Git" if r["is_git"] else "本地")
+                table.setItem(row_i, 6, c5)
 
-            url = _git_homepage(r.get("remote") or "")
-            home_btn = QPushButton("↗")
-            home_btn.setObjectName("RowUpdateBtn")
-            home_btn.setCursor(Qt.PointingHandCursor)
-            home_btn.setFixedSize(34, 24)
-            home_btn.setEnabled(bool(url))
-            home_btn.setToolTip(
-                f"打开「{r['name']}」的 Git 介绍页\n{url}" if url
-                else f"「{r['name']}」未关联 Git 仓库地址"
-            )
-            home_btn.clicked.connect(lambda checked=False, row=r: _open_git_page(row))
-            table.setCellWidget(row_i, 7, home_btn)
+                url = _git_homepage(r.get("remote") or "")
+                home_btn = QPushButton("↗")
+                home_btn.setObjectName("RowUpdateBtn")
+                home_btn.setCursor(Qt.PointingHandCursor)
+                home_btn.setFixedSize(34, 24)
+                home_btn.setEnabled(bool(url))
+                home_btn.setToolTip(
+                    f"打开「{r['name']}」的 Git 介绍页\n{url}" if url
+                    else f"「{r['name']}」未关联 Git 仓库地址"
+                )
+                home_btn.clicked.connect(lambda checked=False, row=r: _open_git_page(row))
+                table.setCellWidget(row_i, 7, home_btn)
 
-            c6 = QTableWidgetItem("已禁用" if r["disabled"] else "启用")
-            table.setItem(row_i, 8, c6)
-        table.blockSignals(False)
+                c6 = QTableWidgetItem("已禁用" if r["disabled"] else "启用")
+                table.setItem(row_i, 8, c6)
+        finally:
+            table.blockSignals(False)
+            table.setUpdatesEnabled(True)
         _update_action_bar()
         if keep_scroll > 0:
             vbar.setValue(min(keep_scroll, vbar.maximum()))
@@ -730,11 +982,15 @@ def register(app, panel) -> None:
         act_uninstall = menu.addAction("卸载")
         act_uninstall.setEnabled(not busy)
         menu.addSeparator()
+        act_dir = menu.addAction("打开当前插件目录")
+        act_dir.setEnabled(bool(row.get("path")) and Path(str(row.get("path"))).exists())
         act = menu.addAction("打开 Git 介绍页")
         act.setEnabled(bool(_git_homepage(row.get("remote") or "")))
         chosen = menu.exec(table.viewport().mapToGlobal(pos))
         if chosen == act:
             _open_git_page(row)
+        elif chosen == act_dir:
+            _open_plugin_dir(row)
         elif chosen == act_toggle:
             _toggle_rows([row], bool(row.get("disabled")))
         elif chosen == act_uninstall:
@@ -755,8 +1011,10 @@ def register(app, panel) -> None:
     def _rescan(notice: str | None = None) -> None:
         if st["busy"]:
             return
-        _set_status("正在读取插件列表…")
+        st.pop("pending_rescan", None)
+        _set_busy("正在读取插件列表…")
         git_exe = gitops.find_git(cfg)
+        custom_dir = _cur_custom_dir()
         bg.run(
             lambda: _collect_plugins(custom_dir, git_exe),
             lambda rows: _finish_scan(rows, notice),
@@ -781,6 +1039,8 @@ def register(app, panel) -> None:
         if not st["busy"]:
             _set_status(notice if notice is not None else "就绪")
         _load_prev_commits()
+        if st.pop("pending_rescan", False):
+            _rescan(notice="整合包路径已切换，正在刷新插件列表…")
 
     # ---------- 检查更新（查询远端日期） ----------
     def _on_check_updates() -> None:
@@ -815,6 +1075,8 @@ def register(app, panel) -> None:
         st["checked_updates"] = True
         _render_filtered()
         _set_status(f"已检查 {checked} 个插件的远端日期" if checked else "检查完成，暂无远端日期信息")
+        if st.pop("pending_rescan", False):
+            _rescan(notice="整合包路径已切换，正在刷新插件列表…")
 
     # ---------- 更新（单个 / 选中 / 全部） ----------
     def _start_update(items: list[tuple[str, str]], label: str, reason: str = "插件更新前保护") -> None:
@@ -822,8 +1084,13 @@ def register(app, panel) -> None:
             return
         git_exe = gitops.find_git(cfg)
         _set_busy(f"正在更新 {label}…")
+
+        def _on_prog(pct: int, stage: str) -> None:
+            prog["pct"] = max(0, min(100, int(pct)))
+            prog["text"] = stage
+
         bg.run(
-            lambda: _snapshot_guard(cfg, reason, lambda: _do_update_many(items, git_exe)),
+            lambda: _snapshot_guard(cfg, reason, lambda: _do_update_many(cfg, items, git_exe, _on_prog)),
             lambda res: _after_update_many(label, res),
             lambda err: _after_update_many(label, {"ok": [], "failed": [n for n, _ in items]}),
         )
@@ -860,7 +1127,7 @@ def register(app, panel) -> None:
     # ---------- E3：单节点回退到上一次更新前的提交 ----------
     def _load_prev_commits() -> None:
         bg.run(
-            lambda: snapshots.previous_commits_map(cfg, custom_dir),
+            lambda: snapshots.previous_commits_map(cfg, _cur_custom_dir()),
             lambda m: _after_prev_commits(m),
             lambda err: _after_prev_commits({}),
         )
@@ -890,19 +1157,23 @@ def register(app, panel) -> None:
                 "为避免覆盖你的改动，已取消回退；请先让助手协助处理这些修改。",
             )
             _set_status("已取消回退：插件存在未提交修改")
+            if st.pop("pending_rescan", False):
+                _rescan(notice="整合包路径已切换，正在刷新插件列表…")
             return
         if not ui.confirm(
             panel, "回退插件",
             f"确定把「{row['name']}」回退到更新前的版本（{str(commit)[:7]}）吗？\n\n"
             "操作前请先停止 ComfyUI；回退前会自动保存一份保护快照。",
         ):
+            if st.pop("pending_rescan", False):
+                _rescan(notice="整合包路径已切换，正在刷新插件列表…")
             return
         _set_busy(f"正在回退 {row['name']}…")
         path = Path(row["path"])
         bg.run(
             lambda: _snapshot_guard(
                 cfg, f"回退插件 {row['name']} 前保护",
-                lambda: _do_checkout(path, commit, gitops.find_git(cfg)),
+                lambda: _do_checkout(cfg, row["name"], path, commit, gitops.find_git(cfg)),
             ),
             lambda res, r=row: _after_rollback(r, res),
             lambda err, r=row: _after_rollback(r, {"rc": 1}),
@@ -931,6 +1202,7 @@ def register(app, panel) -> None:
         if not ui.confirm(panel, f"{action}插件", msg):
             return
         failed = []
+        custom_dir = _cur_custom_dir()
         for r in targets:
             src = custom_dir / r["dir_name"]
             dst_name = r["name"] if enable else f"{r['name']}.disabled"
@@ -959,29 +1231,35 @@ def register(app, panel) -> None:
             return
         _toggle_rows(targets, enable)
 
-    # ---------- 卸载（移到回收目录） ----------
+    # ---------- 卸载（直接永久删除） ----------
     def _uninstall_rows(rows: list[dict]) -> None:
         if st["busy"] or not rows:
             return
         if len(rows) == 1:
             msg = (
                 f"确定要卸载插件「{rows[0]['name']}」吗？\n\n"
-                "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
+                "将直接永久删除该插件目录（不会保留备份），操作不可恢复。\n"
                 "卸载后需重启 ComfyUI 生效。"
             )
         else:
-            names = "、".join(r["name"] for r in rows[:3]) + ("等" if len(rows) > 3 else "")
+            preview = "、".join(r["name"] for r in rows[:3]) + ("等" if len(rows) > 3 else "")
             msg = (
-                f"确定要卸载选中的 {len(rows)} 个插件（{names}）吗？\n\n"
-                "插件会先被移到启动器的回收目录（_launcher\\trash），不会立刻永久删除，之后仍可手动找回。\n"
+                f"确定要卸载选中的 {len(rows)} 个插件吗？\n\n"
+                f"{preview}\n\n"
+                "将直接永久删除这些插件目录（不会保留备份），操作不可恢复。\n"
                 "卸载后需重启 ComfyUI 生效。"
             )
         if not ui.confirm(panel, "卸载插件", msg):
             return
         items = [(r["name"], r["path"]) for r in rows]
         _set_busy(f"正在卸载 {len(items)} 个插件…")
+
+        def _on_prog(pct: int, stage: str) -> None:
+            prog["pct"] = max(0, min(100, int(pct)))
+            prog["text"] = stage
+
         bg.run(
-            lambda: _do_uninstall_many(items, trash_dir),
+            lambda: _do_uninstall_many(cfg, items, _on_prog),
             _after_uninstall_many,
             lambda err: _after_uninstall_many({"ok": [], "failed": [n for n, _ in items]}),
         )
@@ -1002,9 +1280,9 @@ def register(app, panel) -> None:
         else:
             ui.info(
                 panel, "已卸载",
-                f"已卸载 {len(ok)} 个插件，重启 ComfyUI 后生效。\n如需恢复，可在整合包 _launcher\\trash 文件夹中找回。",
+                f"已永久删除 {len(ok)} 个插件，重启 ComfyUI 后生效。",
             )
-        _rescan(notice=f"已卸载 {len(ok)} 个插件（已移到回收目录），{_restart_suffix()}" if ok else "就绪")
+        _rescan(notice=f"已删除 {len(ok)} 个插件，{_restart_suffix()}" if ok else "就绪")
 
     # ---------- 安装新扩展（git clone） ----------
     def _on_install() -> None:
@@ -1027,6 +1305,7 @@ def register(app, panel) -> None:
         if not name:
             QMessageBox.warning(panel, "地址格式不正确", "无法从地址中识别仓库名，请检查地址是否完整（例如末尾应为 /插件名.git）。")
             return
+        custom_dir = _cur_custom_dir()
         dest = custom_dir / name
         disabled_dest = custom_dir / f"{name}.disabled"
         try:
@@ -1041,15 +1320,21 @@ def register(app, panel) -> None:
             return
         git_exe = gitops.find_git(cfg)
         _set_busy(f"正在安装 {name}…")
+
+        def _on_prog(pct: int, stage: str) -> None:
+            prog["pct"] = max(0, min(100, int(pct)))
+            prog["text"] = f"正在安装 {name}：{stage}"
+
         bg.run(
-            lambda: _do_install(url, dest, git_exe),
-            lambda res: _after_install(name, res),
-            lambda err: _after_install(name, {"ok": False, "out": str(err)}),
+            lambda: _do_install(url, dest, git_exe, _on_prog),
+            lambda res: _after_install(name, url, dest, git_exe, res),
+            lambda err: _after_install(name, url, dest, git_exe, {"ok": False, "out": str(err)}),
         )
 
-    def _after_install(name: str, res: dict) -> None:
+    def _after_install(name: str, url: str, dest: Path, git_exe: str, res: dict) -> None:
         st["busy"] = False
         if res.get("ok"):
+            changelog.record_plugin_install(cfg, name, url, dest, git_exe)
             ui.info(
                 panel, "安装完成",
                 f"「{name}」安装完成，重启 ComfyUI 后生效。\n部分插件首次加载时还需要安装依赖，若启动报错请让助手协助处理。",
@@ -1075,6 +1360,22 @@ def register(app, panel) -> None:
             _render_filtered()
 
     panel._on_theme_changed = _on_theme_changed
+
+    def _on_root_changed() -> None:
+        st["rows"] = []
+        st["selected"] = set()
+        st["checked_updates"] = False
+        st["prev_commits"] = {}
+        st["visible"] = []
+        st["row_btns"] = []
+        table.setRowCount(0)
+        _render_filtered()
+        if st["busy"]:
+            st["pending_rescan"] = True
+            return
+        _rescan(notice="整合包路径已切换，正在刷新插件列表…")
+
+    panel._on_root_changed = _on_root_changed
 
     # ---------- 信号与首次加载 ----------
     refresh_btn.clicked.connect(lambda: _rescan(notice="就绪"))

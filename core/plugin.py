@@ -56,7 +56,7 @@ def _error_panel(title: str, err: str) -> QWidget:
     return panel
 
 
-_DISABLED_MODULES = {"mod_library"}  # 暂时停用的页面模块，恢复时移出集合并把 config 开关改回 true
+_DISABLED_MODULES = {"mod_library", "mod_skins"}  # 暂时停用的页面模块，恢复时移出集合并把 config 开关改回 true
 
 
 def load_modules(app) -> list[dict]:
