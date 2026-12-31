@@ -405,6 +405,32 @@ def record_torch_change(cfg: dict, old_desc: str, target_desc: str) -> Path | No
         return None
 
 
+def record_accel_change(cfg: dict, action: str, names: list[str]) -> Path | None:
+    """记录加速组件的安装 / 卸载明细；names 为空时不写。"""
+    try:
+        items = [str(n).strip() for n in (names or []) if str(n or "").strip()]
+        if not items:
+            return None
+        now = datetime.now()
+        act = str(action or "").strip() or "变更加速组件"
+        lines = [
+            f"# ComfyUI {act}记录（{now.strftime('%Y-%m-%d')}）",
+            "",
+            f"- 记录时间：{now.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"- 整合包路径：{_root_text(cfg) or '未知'}",
+            f"- 操作类型：{act}",
+            f"- 组件数量：{len(items)}",
+            "",
+            "## 组件列表",
+            "",
+        ]
+        for n in items:
+            lines.append(f"- {n}")
+        return write_entry(cfg, "\n".join(lines) + "\n")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def record_plugin_install(cfg: dict, name: str, url: str, dest: Path,
                           git_exe: str = "") -> Path | None:
     """记录插件安装；自动读取安装后的 commit / 日期 / 分支。"""

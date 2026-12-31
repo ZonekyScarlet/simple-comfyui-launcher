@@ -102,6 +102,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(940, 640)
         self._restore_geometry()
         self._skip_save_on_close = False
+        self._win_frame_inited = False
         self.proc = ComfyProcess(cfg)
         self.gpus: list[dict] = []
 
@@ -325,21 +326,53 @@ class MainWindow(QMainWindow):
 
     def nativeEvent(self, eventType, message):  # noqa: N802
         """Windows 无边框窗口四边四角原生缩放（物理像素对比，免疫高 DPI）。"""
-        if sys.platform == "win32" and not self.isMaximized() and not self.isFullScreen():
+        if sys.platform == "win32":
             try:
                 import ctypes
                 from ctypes import wintypes
 
                 msg = wintypes.MSG.from_address(int(message))
-                if msg.message == 0x0084:  # WM_NCHITTEST
+
+                if msg.message == 0x0083 and msg.wParam:  # WM_NCCALCSIZE
+                    class NCCALCSIZE_PARAMS(ctypes.Structure):
+                        _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
+
+                    class MONITORINFO(ctypes.Structure):
+                        _fields_ = [
+                            ("cbSize", wintypes.DWORD),
+                            ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT),
+                            ("dwFlags", wintypes.DWORD),
+                        ]
+
+                    u32 = ctypes.windll.user32
+                    u32.IsZoomed.argtypes = [wintypes.HWND]
+                    u32.IsZoomed.restype = wintypes.BOOL
+                    u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+                    u32.MonitorFromWindow.restype = wintypes.HMONITOR
+                    u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+                    u32.GetMonitorInfoW.restype = wintypes.BOOL
+                    if u32.IsZoomed(msg.hWnd):
+                        mi = MONITORINFO()
+                        mi.cbSize = ctypes.sizeof(MONITORINFO)
+                        hmon = u32.MonitorFromWindow(msg.hWnd, 2)  # MONITOR_DEFAULTTONEAREST
+                        if hmon and u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                            params = ctypes.cast(
+                                msg.lParam, ctypes.POINTER(NCCALCSIZE_PARAMS)
+                            ).contents
+                            params.rgrc[0] = mi.rcWork
+                    return True, 0
+
+                if (msg.message == 0x0084  # WM_NCHITTEST
+                        and not self.isMaximized() and not self.isFullScreen()):
                     x = ctypes.c_short(msg.lParam & 0xFFFF).value
                     y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
                     rect = wintypes.RECT()
                     u32 = ctypes.windll.user32
                     u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
                     u32.GetWindowRect.restype = wintypes.BOOL
-                    u32.GetWindowRect(wintypes.HWND(int(self.winId())), ctypes.byref(rect))
-                    border = 6
+                    u32.GetWindowRect(msg.hWnd, ctypes.byref(rect))
+                    border = max(6, int(round(8 * self.devicePixelRatioF())))
                     left = x < rect.left + border
                     right = x >= rect.right - border
                     top = y < rect.top + border
@@ -433,6 +466,34 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if sys.platform == "win32" and not self._win_frame_inited:
+            self._win_frame_inited = True
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                u32 = ctypes.windll.user32
+                u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+                u32.GetWindowLongW.restype = ctypes.c_long
+                u32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+                u32.SetWindowLongW.restype = ctypes.c_long
+                u32.SetWindowPos.argtypes = [
+                    wintypes.HWND, wintypes.HWND,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_uint,
+                ]
+                u32.SetWindowPos.restype = wintypes.BOOL
+                hwnd = wintypes.HWND(int(self.winId()))
+                style = u32.GetWindowLongW(hwnd, -16)  # GWL_STYLE
+                # WS_THICKFRAME 让系统接受四边四角缩放，不加 WS_CAPTION 避免出现原生白标题栏
+                style |= 0x00040000 | 0x00010000 | 0x00020000
+                u32.SetWindowLongW(hwnd, -16, style)
+                u32.SetWindowPos(
+                    hwnd, None, 0, 0, 0, 0,
+                    0x0027,  # SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
+                )
+            except Exception:  # noqa: BLE001
+                pass
         branding.apply_titlebar(self, self.config)
 
     def closeEvent(self, event) -> None:  # noqa: N802

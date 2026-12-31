@@ -446,6 +446,46 @@ def _download(url: str, dest: Path, sha256: str, emit) -> bool:
         return False
 
 
+def uninstall_wheel(cfg: dict, item: dict, progress=None) -> dict:
+    """卸载单个组件：流式 pip uninstall，支持 holder 强行终止，返回 {ok, message, log}。"""
+    lines: list[str] = []
+
+    def emit(text) -> None:
+        s = str(text or "").strip()
+        if not s:
+            return
+        lines.append(s)
+        if len(lines) > 600:
+            del lines[:300]
+        if progress is not None:
+            try:
+                progress(s)
+            except Exception:  # noqa: BLE001
+                pass
+
+    name = str(item.get("name", "") or "")
+    holder = item.get("holder") if isinstance(item.get("holder"), dict) else None
+    py = runtime.comfy_python(cfg)
+    if not py.exists():
+        return {"ok": False, "message": "找不到整合包 Python，无法卸载加速组件", "log": ""}
+    if holder is not None:
+        holder["killed"] = False
+
+    pkg_name = str(item.get("spec") or item.get("name") or "")
+    cmd = [str(py), "-m", "pip", "uninstall", "-y", "--disable-pip-version-check", "--no-input", pkg_name]
+    emit(">> " + " ".join(cmd))
+    rc = _stream(cmd, emit, holder)
+    killed = bool(holder and holder.get("killed"))
+    if rc == 0:
+        invalidate_cache()
+        return {"ok": True, "message": f"{name} 卸载完成", "log": "\n".join(lines[-120:])}
+    return {
+        "ok": False,
+        "message": f"{name} 已终止" if killed else f"{name} 卸载失败（退出码 {rc}），请查看日志",
+        "log": "\n".join(lines[-120:]),
+    }
+
+
 def install_wheel(cfg: dict, item: dict, progress=None, force: bool = False) -> dict:
     """安装/修复单个组件：主备 PyPI 源流式 pip install；直链 wheel 先下载校验。
 
