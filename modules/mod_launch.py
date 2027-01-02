@@ -202,28 +202,50 @@ def register(app, panel) -> None:
     path_lbl = QLabel("整合包路径")
     path_lbl.setObjectName("Muted")
     path_edit = QLineEdit(str(d.get("comfyui_root", "") or ""))
-    path_edit.setReadOnly(True)
+    path_edit.setClearButtonEnabled(True)
+    path_edit.setPlaceholderText("输入或选择整合包路径")
     path_btn = QPushButton("选择目录…")
     path_btn.setCursor(Qt.PointingHandCursor)
+
+    def _notify_root() -> None:
+        if hasattr(app, "notify_root_changed"):
+            app.notify_root_changed()
+        else:
+            _reload_for_root()
+
+    def _apply_root(raw: str, show_adjust_tip: bool = False) -> None:
+        cleaned = str(raw or "").strip().strip('"').strip("'")
+        old_root = str(d.get("comfyui_root", "") or "")
+        if cleaned == "":
+            d["comfyui_root"] = ""
+            path_edit.setText("")
+            if old_root != "":
+                config.save_config(cfg)
+                _notify_root()
+            return
+        if os.path.isdir(cleaned):
+            new_root = os.path.normpath(runtime.resolve_bundle_root(cleaned, str(d.get("python_exe", "") or "")))
+        else:
+            new_root = os.path.normpath(cleaned)
+        path_edit.setText(new_root)
+        if new_root != old_root:
+            d["comfyui_root"] = new_root
+            config.save_config(cfg)
+        if show_adjust_tip and new_root.lower() != os.path.normpath(cleaned).lower():
+            QMessageBox.information(
+                panel, "已自动定位整合包根目录",
+                f"所选目录不是整合包根目录，已自动调整为：\n{new_root}",
+            )
+        if new_root != old_root:
+            _notify_root()
 
     def _choose_root() -> None:
         cur = str(d.get("comfyui_root", "") or "")
         chosen = QFileDialog.getExistingDirectory(panel, "选择 ComfyUI 整合包目录", cur if os.path.isdir(cur) else "")
         if chosen:
-            resolved = runtime.resolve_bundle_root(chosen, str(d.get("python_exe", "") or ""))
-            d["comfyui_root"] = os.path.normpath(resolved)
-            path_edit.setText(str(d["comfyui_root"]))
-            config.save_config(cfg)
-            if os.path.normpath(resolved).lower() != os.path.normpath(chosen).lower():
-                QMessageBox.information(
-                    panel, "已自动定位整合包根目录",
-                    f"所选目录不是整合包根目录，已自动调整为：\n{d['comfyui_root']}",
-                )
-            if hasattr(app, "notify_root_changed"):
-                app.notify_root_changed()
-            else:
-                _reload_for_root()
+            _apply_root(chosen, show_adjust_tip=True)
 
+    path_edit.editingFinished.connect(lambda: _apply_root(path_edit.text(), show_adjust_tip=False))
     path_btn.clicked.connect(_choose_root)
     path_row.addWidget(path_lbl)
     path_row.addWidget(path_edit, 1)
@@ -524,7 +546,7 @@ def register(app, panel) -> None:
 
     def _reload_for_root() -> None:
         nonlocal torch_text
-        path_edit.setText(str(_cur_root()))
+        path_edit.setText(str((cfg.get("defaults", {}) or {}).get("comfyui_root", "") or ""))
         torch_result.clear()
         torch_done["v"] = False
         torch_text = "检测中…"

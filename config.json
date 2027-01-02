@@ -11,7 +11,7 @@
     "splash_text": "正在启动工作环境…"
   },
   "defaults": {
-    "comfyui_root": "D:\\ComfyUI-XS-3.0",
+    "comfyui_root": "",
     "python_exe": "python\\python.exe",
     "port": 8188,
     "listen": "127.0.0.1",

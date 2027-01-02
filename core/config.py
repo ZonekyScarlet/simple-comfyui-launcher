@@ -180,15 +180,18 @@ def _normalize_root(cfg: dict) -> dict:
             if rel:
                 d["python_exe"] = rel
         cur = str(d.get("comfyui_root") or "")
-        if cur:
+        # 首次导航完成且用户手动清空路径：保持为空，不再自动填回
+        keep_empty = cur == "" and bool((d.get("wizard") or {}).get("done", False))
+        if not keep_empty:
             from core.runtime import resolve_bundle_root
             py_rel = str(d.get("python_exe") or "")
             if os.environ.get("COMFY_LAUNCHER_CONFIG", "").strip():
-                fixed = resolve_bundle_root(cur, py_rel)
+                fixed = resolve_bundle_root(cur, py_rel) if cur else ""
             else:
                 exe_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None
                 fixed = auto_detect_bundle_root(cur, py_rel, exe_dir=exe_dir)
-            if fixed and os.path.normpath(fixed).lower() != os.path.normpath(cur).lower():
+            cur_norm = os.path.normpath(cur).lower() if cur else ""
+            if fixed and os.path.normpath(fixed).lower() != cur_norm:
                 d["comfyui_root"] = fixed
     return cfg
 

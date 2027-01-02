@@ -5,11 +5,17 @@
 """
 from __future__ import annotations
 
+import os
+import sys
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -18,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import branding, hardware
+from core import branding, hardware, runtime
 from core import config as config_mod
 from core.bg import Bg
 
@@ -48,6 +54,7 @@ class _WizardDialog(QDialog):
         self.checked = False
         self.matching = False
         self.bg = Bg(self)
+        self._root_touched = False
 
         self.setWindowTitle("首次使用体检")
         self.setWindowModality(Qt.ApplicationModal)
@@ -68,11 +75,27 @@ class _WizardDialog(QDialog):
 
         self.stack = QStackedWidget()
         self.views: list[QPlainTextEdit] = []
-        for _ in range(3):
+        self.root_edit = QLineEdit(str(self.d.get("comfyui_root", "") or ""))
+        self.root_edit.setClearButtonEnabled(True)
+        self.root_edit.setPlaceholderText("输入或选择整合包路径")
+        self.root_btn = QPushButton("选择目录…")
+        self.root_btn.setCursor(Qt.PointingHandCursor)
+        self.root_edit.editingFinished.connect(lambda: self._sync_root(self.root_edit.text()))
+        self.root_btn.clicked.connect(self._choose_root)
+        for i in range(3):
             page = QWidget()
             pl = QVBoxLayout(page)
             pl.setContentsMargins(0, 0, 0, 0)
             pl.setSpacing(8)
+            if i == 1:
+                root_row = QHBoxLayout()
+                root_row.setSpacing(8)
+                root_lbl = QLabel("整合包路径")
+                root_lbl.setObjectName("Muted")
+                root_row.addWidget(root_lbl)
+                root_row.addWidget(self.root_edit, 1)
+                root_row.addWidget(self.root_btn)
+                pl.addLayout(root_row)
             view = self._make_view()
             self.views.append(view)
             pl.addWidget(view, 1)
@@ -125,11 +148,63 @@ class _WizardDialog(QDialog):
         view.setLineWrapMode(QPlainTextEdit.NoWrap)
         return view
 
+    # ---------- 整合包路径 ----------
+    def _sync_root(self, raw: str) -> None:
+        cleaned = str(raw or "").strip().strip('"').strip("'")
+        if cleaned and os.path.isdir(cleaned):
+            cleaned = runtime.resolve_bundle_root(cleaned, str(self.d.get("python_exe", "") or ""))
+        cleaned = os.path.normpath(cleaned) if cleaned else ""
+        if not self._root_touched and cleaned == str(self.d.get("comfyui_root", "") or ""):
+            return
+        self._root_touched = True
+        self.d["comfyui_root"] = cleaned
+        self.root_edit.setText(cleaned)
+        try:
+            config_mod.save_config(self.cfg)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", f"整合包路径写入配置失败：{e}")
+            return
+        notify = getattr(self.app, "notify_root_changed", None)
+        if callable(notify):
+            notify()
+        if self.checked:
+            self._refresh_check()
+
+    def _choose_root(self) -> None:
+        cur = str(self.d.get("comfyui_root", "") or "")
+        chosen = QFileDialog.getExistingDirectory(self, "选择 ComfyUI 整合包目录", cur if os.path.isdir(cur) else "")
+        if chosen:
+            self._sync_root(chosen)
+
+    def _refresh_check(self) -> None:
+        self.checked = False
+        self._update_buttons()
+        self._start_check()
+
     # ---------- 后台任务 ----------
+    def _detect_and_check(self) -> dict:
+        cur = str(self.d.get("comfyui_root") or "").strip()
+        py_rel = str(self.d.get("python_exe") or "")
+        detected_root = ""
+        # 用户手动改过路径（尤其清空）时不再自动探测写回
+        if not self._root_touched:
+            try:
+                detected = config_mod.auto_detect_bundle_root(
+                    cur, py_rel,
+                    exe_dir=(Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else None),
+                    scan_drives=True,
+                )
+                if detected and config_mod._is_valid_bundle(Path(detected), py_rel)[0]:
+                    detected_root = detected
+                    self.d["comfyui_root"] = detected
+            except Exception:  # noqa: BLE001
+                detected_root = ""
+        return {"items": hardware.system_check(self.cfg), "detected_root": detected_root}
+
     def _start_check(self) -> None:
         self.progress.setText("正在体检（后台进行，可能需要几秒）…")
         self.bg.run(
-            lambda: hardware.system_check(self.cfg),
+            self._detect_and_check,
             self._on_check_done,
             self._on_check_error,
         )
@@ -141,7 +216,20 @@ class _WizardDialog(QDialog):
         )
 
     def _on_check_done(self, data) -> None:
-        self.items = list(data) if isinstance(data, list) else []
+        data = data if isinstance(data, dict) else {}
+        detected = str(data.get("detected_root") or "")
+        if detected:
+            self.d["comfyui_root"] = detected
+            self.root_edit.setText(detected)
+            try:
+                config_mod.save_config(self.cfg)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "保存失败", f"整合包路径写入配置失败：{e}")
+            notify = getattr(self.app, "notify_root_changed", None)
+            if callable(notify):
+                notify()
+        items = data.get("items")
+        self.items = list(items) if isinstance(items, list) else []
         self.checked = True
         self._render_items()
         bad = sum(1 for it in self.items if it.get("level") in ("warn", "error"))
@@ -257,6 +345,7 @@ class _WizardDialog(QDialog):
         )
 
     def _on_finish(self) -> None:
+        self.d["comfyui_root"] = str(self.root_edit.text() or "").strip().strip('"').strip("'")
         wiz = self.d.get("wizard")
         if not isinstance(wiz, dict):
             wiz = {}
