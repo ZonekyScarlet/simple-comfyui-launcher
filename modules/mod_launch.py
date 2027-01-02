@@ -180,6 +180,7 @@ def register(app, panel) -> None:
         ("输出目录", ["ComfyUI", "output"]),
         ("UNet 模型目录", ["ComfyUI", "models", "diffusion_models"]),
         ("LoRA 目录", ["ComfyUI", "models", "loras"]),
+        ("工作流目录", ["ComfyUI", "user", "default", "workflows"]),
     ]
     for idx, (label, parts) in enumerate(dirs):
         b = QPushButton(f"{label}    ›")
@@ -632,5 +633,11 @@ def register(app, panel) -> None:
 
 
 def _open_path(p: Path) -> None:
+    if not p.exists() and p.name == "workflows":
+        try:
+            if (p.parents[2]).is_dir():
+                p.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
     if p.exists():
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
