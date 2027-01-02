@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "snapshot_id": "20261231_204105",
-  "created_at": "2026-12-31T20:41:05+08:00",
+  "snapshot_id": "20270102_112713",
+  "created_at": "2027-01-02T11:27:13+08:00",
   "core": {
     "branch": "master",
     "commit": "507b58302b1a4c466d64be50aca5173c88c30da6",
@@ -47,7 +47,7 @@
     },
     {
       "name": "ComfyUI-Easy-Use",
-      "url": "https://github.com/yolain/ComfyUI-Easy-Use",
+      "url": "https://github.com/yolain/ComfyUI-Easy-Use.git",
       "commit": "f552f400d00bd4d5f9b87fde72ec5759a7626a10",
       "short": "f552f40",
       "disabled": false
@@ -251,8 +251,8 @@
     {
       "name": "ComfyUI-QwenVL",
       "url": "https://github.com/1038lab/ComfyUI-QwenVL",
-      "commit": "e8a0c9e9d8b6c4bb7f97c46abe2fc8d8a11921ab",
-      "short": "e8a0c9e",
+      "commit": "3e78254d4af961123fda3bb1cfdff537577d1498",
+      "short": "3e78254",
       "disabled": false
     },
     {
@@ -330,13 +330,6 @@
       "url": "https://github.com/kijai/ComfyUI-SUPIR",
       "commit": "99d49e912c905ce1aaf7d15898f550b40fb3e6cc",
       "short": "99d49e9",
-      "disabled": false
-    },
-    {
-      "name": "ComfyUI-Tela",
-      "url": "https://github.com/6xiaowu9/ComfyUI-Tela.git",
-      "commit": "b1a464c10b42610c8c8656b6c8d8cd24ebf01e07",
-      "short": "b1a464c",
       "disabled": false
     },
     {
@@ -557,8 +550,52 @@
       "disabled": false
     }
   ],
+  "frontend": {
+    "version": "1.62.4"
+  },
+  "torch": {
+    "torch": "2.9.1+cu130",
+    "cuda": "13.0",
+    "torchvision": "0.24.1+cu130",
+    "torchaudio": "2.9.1+cu130"
+  },
+  "accel": [
+    {
+      "name": "triton-windows",
+      "version": "3.4.0.post20",
+      "enabled": false
+    },
+    {
+      "name": "sageattention",
+      "version": "2.2.0+cu130torch2.9.0andhigher.post4",
+      "enabled": false
+    },
+    {
+      "name": "insightface",
+      "version": "1.0.1",
+      "enabled": false
+    },
+    {
+      "name": "onnxruntime-gpu",
+      "version": "1.32.0",
+      "enabled": false
+    }
+  ],
+  "packages": {
+    "tokenizers": "0.23.3",
+    "transformers": "5.22.2",
+    "diffusers": "0.35.1",
+    "accelerate": "1.10.1",
+    "peft": "0.21.3",
+    "safetensors": "0.8.0",
+    "comfyui-workflow-templates": "0.11.145",
+    "comfyui-embedded-docs": "0.5.21",
+    "comfy-kitchen": "0.2.45"
+  },
   "counts": {
-    "plugins": 78,
-    "disabled": 0
+    "plugins": 77,
+    "disabled": 0,
+    "accel": 4,
+    "packages": 9
   }
 }
