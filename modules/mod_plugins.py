@@ -248,8 +248,15 @@ def _repo_name(url: str) -> str:
 
 
 def _normalize_install_url(url: str) -> str:
-    """把 GitHub 浏览器子页面地址（tree/blob/末尾斜杠）规整为仓库根地址；其它地址原样返回。"""
+    """规整安装地址：GitHub SSH 转 HTTPS、补全协议头、浏览器子页面归到仓库根；其它原样返回。"""
     u = str(url or "").strip()
+    m = re.match(r"^git@github\.com:([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", u, flags=re.I)
+    if not m:
+        m = re.match(r"^ssh://git@github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?/*$", u, flags=re.I)
+    if m:
+        u = f"https://github.com/{m.group(1)}/{m.group(2)}.git"
+    elif u.lower().startswith("github.com/"):
+        u = "https://" + u
     m = re.match(r"^https?://github\.com/([^/\s]+)/([^/\s]+)", u, flags=re.I)
     if not m:
         return u
@@ -260,18 +267,35 @@ def _normalize_install_url(url: str) -> str:
     return f"https://github.com/{m.group(1)}/{repo}"
 
 
-def _github_proxy_url(url: str, cfg: dict | None) -> str:
-    """把 github.com 仓库地址转换为 gh-proxy 加速地址；非 GitHub 地址返回空串。"""
+_GITHUB_PROXY_BACKUPS = ("https://gh-proxy.org/", "https://v6.gh-proxy.com/")
+
+
+def _github_proxy_urls(url: str, cfg: dict | None) -> list[str]:
+    """返回去重后的 GitHub 镜像候选地址列表；非 GitHub 地址返回空列表。"""
     u = str(url or "").strip()
     if not u.lower().startswith(("https://github.com/", "http://github.com/")):
-        return ""
+        return []
     mirrors = ((cfg or {}).get("defaults") or {}).get("mirrors") or {}
     proxy = str(mirrors.get("github_proxy") or "https://gh-proxy.com/").strip()
     if not proxy:
         proxy = "https://gh-proxy.com/"
-    if not proxy.endswith("/"):
-        proxy += "/"
-    return proxy + u
+    urls: list[str] = []
+    for base in (proxy, *_GITHUB_PROXY_BACKUPS):
+        b = str(base or "").strip()
+        if not b:
+            continue
+        if not b.endswith("/"):
+            b += "/"
+        full = b + u
+        if full not in urls:
+            urls.append(full)
+    return urls
+
+
+def _github_proxy_url(url: str, cfg: dict | None) -> str:
+    """把 github.com 仓库地址转换为 gh-proxy 加速地址（取第一条候选）；非 GitHub 地址返回空串。"""
+    urls = _github_proxy_urls(url, cfg)
+    return urls[0] if urls else ""
 
 
 def _git_error_summary(out: str) -> str:
@@ -512,14 +536,15 @@ def _do_install(url: str, dest: Path, git_exe: str, on_progress=None,
             return res
         out = str(res.get("out") or out)
 
-    proxy_url = _github_proxy_url(url, cfg)
-    if proxy_url:
-        _cleanup_dir(dest)
-        res = _run_clone(proxy_url, gitops.build_git_env(use_system_proxy=False))
-        if res.get("ok"):
-            gitops.run_git(["remote", "set-url", "origin", url], dest, timeout=30, git_exe=git_exe)
-            return res
-        out = str(res.get("out") or out)
+    if not _is_repo_not_found(out):
+        for proxy_url in _github_proxy_urls(url, cfg):
+            _cleanup_dir(dest)
+            res = _run_clone(proxy_url, gitops.build_git_env(use_system_proxy=False))
+            if res.get("ok"):
+                gitops.run_git(["remote", "set-url", "origin", url], dest, timeout=30, git_exe=git_exe)
+                return res
+            _cleanup_dir(dest)
+            out = str(res.get("out") or out)
 
     return {"ok": False, "out": out}
 
@@ -1369,15 +1394,17 @@ def register(app, panel) -> None:
             return
         url, ok = QInputDialog.getText(
             panel, "安装新扩展",
-            "请输入扩展的 Git 仓库地址（以 https:// 或 git@ 开头）：\n例如：https://github.com/作者/插件名.git",
+            "请输入扩展的 Git 仓库地址（推荐填写 https://github.com/作者/插件名）：\n"
+            "例如：https://github.com/作者/插件名；粘贴 git@github.com:... 也会自动转为 HTTPS。",
         )
         if not ok:
             return
         url = _normalize_install_url(str(url or ""))
-        if not (url.startswith("https://") or url.startswith("git@")):
+        if not url.startswith(("https://", "http://", "git@")):
             QMessageBox.warning(
                 panel, "地址格式不正确",
-                "请填写以 https:// 或 git@ 开头的 Git 仓库地址。\n例如：https://github.com/作者/插件名.git",
+                "请填写有效的 Git 仓库地址，推荐：https://github.com/作者/插件名\n"
+                "（粘贴 git@github.com:... 也会自动转为 HTTPS 使用）",
             )
             return
         name = _repo_name(url)
