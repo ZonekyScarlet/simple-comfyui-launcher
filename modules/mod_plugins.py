@@ -247,6 +247,46 @@ def _repo_name(url: str) -> str:
     return last
 
 
+def _normalize_install_url(url: str) -> str:
+    """把 GitHub 浏览器子页面地址（tree/blob/末尾斜杠）规整为仓库根地址；其它地址原样返回。"""
+    u = str(url or "").strip()
+    m = re.match(r"^https?://github\.com/([^/\s]+)/([^/\s]+)", u, flags=re.I)
+    if not m:
+        return u
+    tail = u[m.end():]
+    if not tail:
+        return u
+    repo = re.sub(r"\.git$", "", m.group(2), flags=re.I)
+    return f"https://github.com/{m.group(1)}/{repo}"
+
+
+def _github_proxy_url(url: str, cfg: dict | None) -> str:
+    """把 github.com 仓库地址转换为 gh-proxy 加速地址；非 GitHub 地址返回空串。"""
+    u = str(url or "").strip()
+    if not u.lower().startswith(("https://github.com/", "http://github.com/")):
+        return ""
+    mirrors = ((cfg or {}).get("defaults") or {}).get("mirrors") or {}
+    proxy = str(mirrors.get("github_proxy") or "https://gh-proxy.com/").strip()
+    if not proxy:
+        proxy = "https://gh-proxy.com/"
+    if not proxy.endswith("/"):
+        proxy += "/"
+    return proxy + u
+
+
+def _git_error_summary(out: str) -> str:
+    """从 git 输出提取最后 1~2 行有效错误摘要（优先 fatal/error），限长 220 字。"""
+    lines = [ln.strip() for ln in str(out or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    key = [ln for ln in lines if re.search(r"(?:fatal|error)\s*:", ln, flags=re.I)]
+    picked = key[-2:] if key else lines[-2:]
+    text = " ".join(picked)
+    if len(text) > 220:
+        text = text[:217] + "..."
+    return text
+
+
 def _plugin_git_state(path: str, git_exe: str) -> dict:
     """读取插件当前提交信息与远端地址；读取失败时字段留空，不抛异常。"""
     info = {"hash": "", "short": "", "date": "", "subject": "", "branch": "", "url": ""}
@@ -357,7 +397,23 @@ def _parse_git_progress(seg: str, emit) -> None:
         emit(int(90 + n * 0.09), f"正在写入文件 {n}%…")
 
 
-def _do_install(url: str, dest: Path, git_exe: str, on_progress=None) -> dict:
+def _cleanup_dir(dest: Path) -> None:
+    try:
+        if dest.exists():
+            shutil.rmtree(dest, onerror=_on_rm_error)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _is_repo_not_found(out: str) -> bool:
+    return bool(re.search(
+        r"repository .+ not found|repository not found|could not be found|\b404\b",
+        str(out or ""), flags=re.I,
+    ))
+
+
+def _do_install(url: str, dest: Path, git_exe: str, on_progress=None,
+                cfg: dict | None = None) -> dict:
     def _emit(pct: int, text: str) -> None:
         if on_progress is not None:
             try:
@@ -368,80 +424,103 @@ def _do_install(url: str, dest: Path, git_exe: str, on_progress=None) -> dict:
     if not git_exe:
         return _do_install_fallback(url, dest, git_exe)
 
-    proc = None
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [git_exe, "clone", "--progress", "--depth", "1", "--", url, str(dest)]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(dest.parent),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            creationflags=0x08000000 if sys.platform == "win32" else 0,
-        )
-    except Exception:  # noqa: BLE001
+    def _run_clone(target_url: str, env: dict[str, str]) -> dict:
         proc = None
-    if proc is None:
-        return _do_install_fallback(url, dest, git_exe)
-
-    seg_q: queue.Queue = queue.Queue()
-
-    def _reader() -> None:
         try:
-            stream = proc.stderr
-            if stream is not None:
-                pending = ""
-                while True:
-                    chunk = stream.read(256)
-                    if not chunk:
-                        break
-                    pending += chunk.decode("utf-8", errors="replace")
-                    parts = re.split(r"[\r\n]", pending)
-                    pending = parts.pop()
-                    for seg in parts:
-                        if seg.strip():
-                            seg_q.put(seg)
-                if pending.strip():
-                    seg_q.put(pending)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            cmd = [git_exe, "clone", "--progress", "--depth", "1", "--", target_url, str(dest)]
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(dest.parent),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                env=env,
+                creationflags=0x08000000 if sys.platform == "win32" else 0,
+            )
         except Exception:  # noqa: BLE001
-            pass
-        finally:
-            seg_q.put(None)
+            proc = None
+        if proc is None:
+            return {"ok": False, "out": "无法启动 git 进程"}
 
-    threading.Thread(target=_reader, daemon=True).start()
-    err_lines: list[str] = []
-    deadline = time.monotonic() + 300
-    timed_out = False
-    while True:
-        if time.monotonic() > deadline:
-            timed_out = True
+        seg_q: queue.Queue = queue.Queue()
+
+        def _reader() -> None:
             try:
-                proc.kill()
+                stream = proc.stderr
+                if stream is not None:
+                    pending = ""
+                    while True:
+                        chunk = stream.read(256)
+                        if not chunk:
+                            break
+                        pending += chunk.decode("utf-8", errors="replace")
+                        parts = re.split(r"[\r\n]", pending)
+                        pending = parts.pop()
+                        for seg in parts:
+                            if seg.strip():
+                                seg_q.put(seg)
+                    if pending.strip():
+                        seg_q.put(pending)
             except Exception:  # noqa: BLE001
                 pass
-            break
+            finally:
+                seg_q.put(None)
+
+        threading.Thread(target=_reader, daemon=True).start()
+        err_lines: list[str] = []
+        deadline = time.monotonic() + 300
+        timed_out = False
+        while True:
+            if time.monotonic() > deadline:
+                timed_out = True
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+                break
+            try:
+                seg = seg_q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if seg is None:
+                break
+            err_lines.append(seg)
+            _parse_git_progress(seg, _emit)
         try:
-            seg = seg_q.get(timeout=0.2)
-        except queue.Empty:
-            continue
-        if seg is None:
-            break
-        err_lines.append(seg)
-        _parse_git_progress(seg, _emit)
-    try:
-        rc = proc.wait(timeout=5)
-    except Exception:  # noqa: BLE001
-        rc = 1
-    if not timed_out and rc == 0 and dest.exists():
-        return {"ok": True}
-    try:
-        if dest.exists():
-            shutil.rmtree(dest, onerror=_on_rm_error)
-    except Exception:  # noqa: BLE001
-        pass
-    out = chr(10).join(err_lines[-20:])
-    if timed_out:
-        out = (out + chr(10) + "clone timeout").strip()
+            rc = proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            rc = 1
+        if not timed_out and rc == 0 and dest.exists():
+            return {"ok": True}
+        _cleanup_dir(dest)
+        out = chr(10).join(err_lines[-20:])
+        if timed_out:
+            out = (out + chr(10) + "clone timeout").strip()
+        return {"ok": False, "out": out}
+
+    env_proxy = gitops.build_git_env(use_system_proxy=True)
+    proxy_used = any(k.upper() in ("HTTP_PROXY", "HTTPS_PROXY") for k in env_proxy)
+    res = _run_clone(url, env_proxy)
+    if res.get("ok"):
+        return res
+    out = str(res.get("out") or "")
+
+    if proxy_used and not _is_repo_not_found(out):
+        _cleanup_dir(dest)
+        res = _run_clone(url, gitops.build_git_env(use_system_proxy=False))
+        if res.get("ok"):
+            return res
+        out = str(res.get("out") or out)
+
+    proxy_url = _github_proxy_url(url, cfg)
+    if proxy_url:
+        _cleanup_dir(dest)
+        res = _run_clone(proxy_url, gitops.build_git_env(use_system_proxy=False))
+        if res.get("ok"):
+            gitops.run_git(["remote", "set-url", "origin", url], dest, timeout=30, git_exe=git_exe)
+            return res
+        out = str(res.get("out") or out)
+
     return {"ok": False, "out": out}
 
 
@@ -1294,7 +1373,7 @@ def register(app, panel) -> None:
         )
         if not ok:
             return
-        url = str(url or "").strip()
+        url = _normalize_install_url(str(url or ""))
         if not (url.startswith("https://") or url.startswith("git@")):
             QMessageBox.warning(
                 panel, "地址格式不正确",
@@ -1326,7 +1405,7 @@ def register(app, panel) -> None:
             prog["text"] = f"正在安装 {name}：{stage}"
 
         bg.run(
-            lambda: _do_install(url, dest, git_exe, _on_prog),
+            lambda: _do_install(url, dest, git_exe, _on_prog, cfg),
             lambda res: _after_install(name, url, dest, git_exe, res),
             lambda err: _after_install(name, url, dest, git_exe, {"ok": False, "out": str(err)}),
         )
@@ -1343,10 +1422,14 @@ def register(app, panel) -> None:
         else:
             _set_status(f"{name} 安装失败")
             _apply_buttons()
-            QMessageBox.warning(
-                panel, "安装失败",
-                f"「{name}」安装失败。请检查网络是否正常、仓库地址是否正确；\n也可能是国内网络访问较慢，可稍后重试或请助手协助处理。",
+            msg = (
+                f"「{name}」安装失败。请检查网络是否正常、仓库地址是否正确；\n"
+                "也可能是国内网络访问较慢，可稍后重试或请助手协助处理。"
             )
+            detail = _git_error_summary(str(res.get("out") or ""))
+            if detail:
+                msg += f"\n\n错误详情：{detail}"
+            QMessageBox.warning(panel, "安装失败", msg)
             _rescan(notice=f"{name} 安装失败，请让助手处理")
 
     def _on_theme_changed() -> None:

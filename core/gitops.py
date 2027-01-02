@@ -9,10 +9,180 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
+import sys
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _proxy_host_port(proxy_url: str, default_port: int = 0) -> tuple[str, int] | None:
+    try:
+        s = str(proxy_url or "").strip()
+        if "://" in s:
+            s = s.split("://", 1)[1]
+        s = s.split("/", 1)[0]
+        if "@" in s:
+            s = s.rsplit("@", 1)[1]
+        if s.startswith("["):
+            end = s.find("]")
+            if end < 0:
+                return None
+            host = s[1:end]
+            rest = s[end + 1:]
+            port = int(rest[1:]) if rest.startswith(":") else default_port
+        elif ":" in s:
+            host, p = s.rsplit(":", 1)
+            port = int(p)
+        else:
+            host, port = s, default_port
+        if not host or port <= 0 or port > 65535:
+            return None
+        return host, port
+    except Exception:
+        return None
+
+
+def _proxy_alive(proxy_url: str) -> bool:
+    """快速探测本地代理端口是否监听，避免残留注册表项拖死直连。"""
+    hp = _proxy_host_port(proxy_url)
+    if not hp:
+        return False
+    sock = None
+    try:
+        sock = socket.create_connection(hp, timeout=0.08)
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return False
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+
+def _with_proxy_scheme(val: str, scheme: str) -> str:
+    v = str(val or "").strip()
+    if not v:
+        return ""
+    if "://" not in v:
+        v = f"{scheme}://{v}"
+    return v
+
+
+def system_proxy_env() -> dict[str, str]:
+    """读取 Windows 系统代理（注册表）并转成 git 可识别的环境变量；不可用时返回 {}。"""
+    try:
+        if any(k.upper() in ("HTTP_PROXY", "HTTPS_PROXY") for k in os.environ):
+            return {}
+        if sys.platform != "win32":
+            return {}
+        import winreg  # pyright: ignore[reportMissingImports]
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ) as key:
+            enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+        try:
+            if int(enable) != 1:
+                return {}
+        except (TypeError, ValueError):
+            return {}
+        s = str(server or "").strip()
+        if not s:
+            return {}
+        res: dict[str, str] = {}
+        if "=" in s:
+            parts: dict[str, str] = {}
+            for seg in s.split(";"):
+                if "=" in seg:
+                    k, v = seg.split("=", 1)
+                    k, v = k.strip().lower(), v.strip()
+                    if k and v:
+                        parts[k] = v
+            http_v = parts.get("http", "")
+            https_v = parts.get("https", "") or http_v
+            socks_v = parts.get("socks", "")
+            if http_v:
+                pu = _with_proxy_scheme(http_v, "http")
+                if _proxy_alive(pu):
+                    res["HTTP_PROXY"] = pu
+            elif socks_v:
+                pu = _with_proxy_scheme(socks_v, "socks5h")
+                if _proxy_alive(pu):
+                    res["HTTP_PROXY"] = pu
+            if https_v:
+                pu = _with_proxy_scheme(https_v, "http")
+                if _proxy_alive(pu):
+                    res["HTTPS_PROXY"] = pu
+            elif socks_v:
+                pu = _with_proxy_scheme(socks_v, "socks5h")
+                if _proxy_alive(pu):
+                    res["HTTPS_PROXY"] = pu
+        else:
+            pu = _with_proxy_scheme(s, "http")
+            if _proxy_alive(pu):
+                res["HTTP_PROXY"] = pu
+                res["HTTPS_PROXY"] = pu
+        return res
+    except Exception:
+        return {}
+
+
+def _strip_meipass_from_path(path_val: str, meipass: str) -> str:
+    try:
+        base = os.path.normcase(os.path.normpath(os.path.abspath(meipass)))
+    except Exception:
+        return path_val
+    kept: list[str] = []
+    for part in str(path_val or "").split(os.pathsep):
+        if not part.strip():
+            continue
+        try:
+            p = os.path.normcase(os.path.normpath(os.path.abspath(part)))
+        except Exception:
+            kept.append(part)
+            continue
+        if p == base or p.startswith(base + os.sep):
+            continue
+        kept.append(part)
+    return os.pathsep.join(kept)
+
+
+def build_git_env(env_extra: dict | None = None,
+                  use_system_proxy: bool = True) -> dict[str, str]:
+    """构造 git 子进程环境：去 PyInstaller 干扰、禁交互、可按需注入系统代理。"""
+    env = os.environ.copy()
+    for k in list(env):
+        if k.startswith("_PYI_") or k.startswith("_MEIPASS"):
+            env.pop(k, None)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        for k in list(env):
+            if k.upper() == "PATH":
+                env[k] = _strip_meipass_from_path(env[k], str(meipass))
+    # 防止卡在输入账号密码 / 交互确认上
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    env["GIT_ASKPASS"] = "echo"
+    if use_system_proxy:
+        for k, v in system_proxy_env().items():
+            env.setdefault(k, v)
+    else:
+        for k in list(env):
+            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+                env.pop(k, None)
+    if env_extra:
+        try:
+            env.update({str(k): str(v) for k, v in env_extra.items()})
+        except Exception:
+            pass
+    return env
 
 
 def _resolve_exe(git_exe: str | None) -> str:
@@ -47,16 +217,7 @@ def run_git(args, cwd, timeout: int = 60, env_extra: dict | None = None,
             git_exe: str | None = None) -> tuple[int, str]:
     """执行 git 命令，返回 (returncode, stdout+stderr 合并文本)；永不抛异常。"""
     exe = _resolve_exe(git_exe)
-    env = os.environ.copy()
-    # 防止卡在输入账号密码 / 交互确认上
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
-    env["GIT_ASKPASS"] = "echo"
-    if env_extra:
-        try:
-            env.update({str(k): str(v) for k, v in env_extra.items()})
-        except Exception:
-            pass
+    env = build_git_env(env_extra, use_system_proxy=True)
     cmd = [exe] + [str(a) for a in (args or [])]
     try:
         proc = subprocess.run(
