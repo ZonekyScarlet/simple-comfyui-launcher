@@ -1394,8 +1394,7 @@ def register(app, panel) -> None:
             return
         url, ok = QInputDialog.getText(
             panel, "安装新扩展",
-            "请输入扩展的 Git 仓库地址（推荐填写 https://github.com/作者/插件名）：\n"
-            "例如：https://github.com/作者/插件名；粘贴 git@github.com:... 也会自动转为 HTTPS。",
+            "请输入扩展的 Git 仓库地址：",
         )
         if not ok:
             return
@@ -1403,8 +1402,7 @@ def register(app, panel) -> None:
         if not url.startswith(("https://", "http://", "git@")):
             QMessageBox.warning(
                 panel, "地址格式不正确",
-                "请填写有效的 Git 仓库地址，推荐：https://github.com/作者/插件名\n"
-                "（粘贴 git@github.com:... 也会自动转为 HTTPS 使用）",
+                "请填写有效的 Git 仓库地址。",
             )
             return
         name = _repo_name(url)
