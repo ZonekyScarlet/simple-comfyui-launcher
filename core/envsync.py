@@ -7,16 +7,98 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from core import changelog, gitops
+from core import accel, changelog, config, gitops, runtime
 
 SCHEMA = 1
+SYNC_PACKAGES = (
+    "tokenizers",
+    "transformers",
+    "diffusers",
+    "accelerate",
+    "peft",
+    "safetensors",
+    "comfyui-workflow-templates",
+    "comfyui-embedded-docs",
+    "comfy-kitchen",
+)
+_FRONTEND_PKG = "comfyui-frontend-package"
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _norm_pkg(name: str) -> str:
+    """PEP 503 包名规范化：小写并把连续 -_. 归一为 -。"""
+    return re.sub(r"[-_.]+", "-", str(name or "")).strip().lower()
+
+
+def _site_packages_dirs(py: Path) -> list[Path]:
+    return [py.parent / "Lib" / "site-packages", py.parent.parent / "Lib" / "site-packages"]
+
+
+def _read_installed_packages(cfg: dict, names: tuple[str, ...]) -> dict[str, str]:
+    """快速读取整合包中指定包的版本：先扫 dist-info 元数据，未命中再用 python -c 兜底。"""
+    wanted = {_norm_pkg(n): n for n in names if n}
+    found: dict[str, str] = {}
+    if not wanted:
+        return found
+    try:
+        py = runtime.comfy_python(cfg)
+        if py.exists():
+            for base in _site_packages_dirs(py):
+                try:
+                    infos = list(base.glob("*.dist-info"))
+                except OSError:
+                    continue
+                for info in infos:
+                    try:
+                        text = (info / "METADATA").read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        continue
+                    m_name = re.search(r"(?m)^Name:\s*(\S+)", text)
+                    m_ver = re.search(r"(?m)^Version:\s*(\S+)", text)
+                    if not m_name or not m_ver:
+                        continue
+                    key = _norm_pkg(m_name.group(1))
+                    if key in wanted and wanted[key] not in found:
+                        found[wanted[key]] = m_ver.group(1).strip()
+            missing = [n for n in names if n and n not in found]
+            if missing:
+                code = (
+                    "import importlib.metadata as m, json\n"
+                    "names = " + json.dumps(missing) + "\n"
+                    "out = {}\n"
+                    "for n in names:\n"
+                    "    try:\n"
+                    "        out[n] = m.version(n)\n"
+                    "    except Exception:\n"
+                    "        pass\n"
+                    "print('PKGV|' + json.dumps(out))\n"
+                )
+                try:
+                    p = subprocess.run(
+                        [str(py), "-c", code], capture_output=True, text=True, timeout=15,
+                        creationflags=_CREATE_NO_WINDOW, encoding="utf-8", errors="replace",
+                        env=gitops.build_git_env(use_system_proxy=True),
+                    )
+                    for line in (p.stdout or "").splitlines():
+                        if line.startswith("PKGV|"):
+                            data = json.loads(line[5:].strip())
+                            if isinstance(data, dict):
+                                found.update({str(k): str(v) for k, v in data.items() if k in missing})
+                            break
+                except Exception:  # noqa: BLE001
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _now_id() -> str:
@@ -158,6 +240,28 @@ def snapshot_local(cfg: dict) -> dict:
     except Exception:  # noqa: BLE001
         head, branch = {}, ""
     plugins = _collect_local_plugins(comfy / "custom_nodes", git_exe)
+
+    wheel_names = [str(w.get("name") or "") for w in accel.WHEELS if w.get("name")]
+    query_names = tuple(dict.fromkeys(
+        [_FRONTEND_PKG, "torchvision", "torchaudio", *SYNC_PACKAGES, *wheel_names]
+    ))
+    vers = _read_installed_packages(cfg, query_names)
+    torch_info = runtime.detect_torch(cfg)
+    torch_ver = str(torch_info.get("version") or "")
+    cuda = str(torch_info.get("cuda") or "")
+    torch = {
+        "torch": torch_ver,
+        "cuda": cuda,
+        "torchvision": vers.get("torchvision", ""),
+        "torchaudio": vers.get("torchaudio", ""),
+    }
+    frontend = {"version": vers.get(_FRONTEND_PKG, "")}
+    enabled_map = ((d.get("accel") or {}).get("enabled") or {})
+    accel_rows = [
+        {"name": n, "version": vers[n], "enabled": bool(enabled_map.get(n))}
+        for n in wheel_names if n in vers
+    ]
+    packages = {p: vers[p] for p in SYNC_PACKAGES if p in vers}
     return {
         "schema": SCHEMA,
         "snapshot_id": _now_id(),
@@ -170,9 +274,15 @@ def snapshot_local(cfg: dict) -> dict:
             "subject": str(head.get("subject") or ""),
         },
         "plugins": plugins,
+        "frontend": frontend,
+        "torch": torch,
+        "accel": accel_rows,
+        "packages": packages,
         "counts": {
             "plugins": len(plugins),
             "disabled": sum(1 for p in plugins if p.get("disabled")),
+            "accel": len(accel_rows),
+            "packages": len(packages),
         },
     }
 
@@ -335,7 +445,66 @@ def compute_diff(target: dict, current: dict) -> dict:
     cnt = {"install": 0, "update": 0, "toggle": 0, "conflict": 0, "ok": 0}
     for a in actions:
         cnt[a["action"]] = cnt.get(a["action"], 0) + 1
-    changes = (1 if core_needed else 0) + cnt["install"] + cnt["update"] + cnt["toggle"]
+
+    t_fe = str(((target.get("frontend") or {}) if isinstance(target.get("frontend"), dict) else {}).get("version") or "")
+    c_fe = str(((current.get("frontend") or {}) if isinstance(current.get("frontend"), dict) else {}).get("version") or "")
+    fe_needed = bool(t_fe) and t_fe != c_fe
+
+    tt = target.get("torch") if isinstance(target.get("torch"), dict) else {}
+    ct = current.get("torch") if isinstance(current.get("torch"), dict) else {}
+    t_torch = str(tt.get("torch") or "")
+    c_torch = str(ct.get("torch") or "")
+    t_cuda = str(tt.get("cuda") or "")
+    c_cuda = str(ct.get("cuda") or "")
+    torch_needed = bool(t_torch) and (t_torch != c_torch or (bool(t_cuda) and t_cuda != c_cuda))
+
+    cur_accel = {str(x.get("name")): x for x in (current.get("accel") or [])
+                 if isinstance(x, dict) and x.get("name")}
+    accel_actions: list[dict] = []
+    for ta in target.get("accel") or []:
+        if not isinstance(ta, dict) or not ta.get("name"):
+            continue
+        name = str(ta.get("name"))
+        tver = str(ta.get("version") or "")
+        ten = bool(ta.get("enabled"))
+        ca = cur_accel.get(name)
+        if ca is None:
+            act, cver, cen = "install", "", False
+        else:
+            cver = str(ca.get("version") or "")
+            cen = bool(ca.get("enabled"))
+            if cver != tver:
+                act = "update"
+            elif cen != ten:
+                act = "toggle"
+            else:
+                act = "ok"
+        accel_actions.append({
+            "name": name, "action": act, "current": cver, "target": tver,
+            "enabled": ten, "current_enabled": cen,
+        })
+
+    cur_pkgs = current.get("packages") if isinstance(current.get("packages"), dict) else {}
+    tgt_pkgs = target.get("packages") if isinstance(target.get("packages"), dict) else {}
+    pkg_actions: list[dict] = []
+    for name, ver in tgt_pkgs.items():
+        if not name:
+            continue
+        tver = str(ver or "")
+        cver = str(cur_pkgs.get(name) or "")
+        if cver == tver:
+            act = "ok"
+        elif not cver:
+            act = "install"
+        else:
+            act = "update"
+        pkg_actions.append({"name": str(name), "action": act, "current": cver, "target": tver})
+
+    accel_changes = sum(1 for a in accel_actions if a["action"] != "ok")
+    package_changes = sum(1 for a in pkg_actions if a["action"] != "ok")
+    changes = ((1 if core_needed else 0) + cnt["install"] + cnt["update"] + cnt["toggle"]
+               + (1 if fe_needed else 0) + (1 if torch_needed else 0)
+               + accel_changes + package_changes)
     return {
         "core": {
             "needed": core_needed,
@@ -345,7 +514,26 @@ def compute_diff(target: dict, current: dict) -> dict:
             "target_short": str(tcore.get("short") or ""),
         },
         "plugins": actions,
-        "summary": {**cnt, "core_changed": bool(core_needed), "changes": changes},
+        "frontend": {"needed": fe_needed, "current": c_fe, "target": t_fe},
+        "torch": {
+            "needed": torch_needed,
+            "current": c_torch,
+            "target": t_torch,
+            "cuda": t_cuda,
+            "torchvision": str(tt.get("torchvision") or ""),
+            "torchaudio": str(tt.get("torchaudio") or ""),
+        },
+        "accel": accel_actions,
+        "packages": pkg_actions,
+        "summary": {
+            **cnt,
+            "core_changed": bool(core_needed),
+            "frontend_changed": bool(fe_needed),
+            "torch_changed": bool(torch_needed),
+            "accel_changes": accel_changes,
+            "package_changes": package_changes,
+            "changes": changes,
+        },
     }
 
 
@@ -456,18 +644,70 @@ def publish(cfg: dict, snapshot: dict | None = None) -> dict:
 
 # ---------------- 应用到当前环境 ----------------
 
-def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
-    """按目标快照与 diff 同步当前环境：安装/更新/启停插件，切换内核提交。
+def _pip_install(cfg: dict, spec_args: list[str], index_url: str = "",
+                 extra_mirrors: bool = True, no_deps: bool = False,
+                 timeout: int = 600) -> tuple[int, str]:
+    """在整合包 Python 中执行 pip install；未指定源时按主镜像→备镜像→默认源尝试。"""
+    py = runtime.comfy_python(cfg)
+    if not py.exists():
+        return 1, "找不到整合包 Python"
+    base = [str(py), "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
+    if no_deps:
+        base.append("--no-deps")
+    mirrors = (cfg.get("defaults", {}) or {}).get("mirrors", {}) or {}
+    env = gitops.build_git_env(use_system_proxy=True)
+    cmds: list[list[str]] = []
+    if index_url:
+        cmd = list(base) + ["-i", index_url]
+        if extra_mirrors:
+            for key in ("pypi", "pypi_fallback"):
+                m = str(mirrors.get(key, "") or "").strip()
+                if m and m != index_url:
+                    cmd += ["--extra-index-url", m]
+        cmds.append(cmd + spec_args)
+    else:
+        seen: set[str] = set()
+        for key in ("pypi", "pypi_fallback", ""):
+            src = str(mirrors.get(key, "") or "").strip() if key else ""
+            if key and (not src or src in seen):
+                continue
+            if src:
+                seen.add(src)
+            cmds.append(list(base) + (["-i", src] if src else []) + spec_args)
+    last_out = ""
+    for cmd in cmds:
+        try:
+            p = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout,
+                creationflags=_CREATE_NO_WINDOW, encoding="utf-8", errors="replace",
+                stdin=subprocess.DEVNULL, env=env,
+            )
+            last_out = (p.stdout or "") + (p.stderr or "")
+            if p.returncode == 0:
+                return 0, last_out
+        except Exception as e:  # noqa: BLE001
+            last_out = str(e)
+    return 1, last_out
 
-    返回 {"applied": [...], "failed": [{"name","reason"}], "skipped": [...], "core": "ok|failed|noop"}
-    学生本地多余插件不动。不抛异常。
+
+def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
+    """按目标快照与 diff 同步当前环境：内核→PyTorch→加速组件→前端→核心包→git 插件。
+
+    返回 {"applied": [...], "failed": [{"name","reason"}], "skipped": [...], "core": "ok|failed|noop",
+          "frontend": "ok|failed|noop", "torch": "ok|failed|noop",
+          "accel_applied": [...], "packages_applied": [...]}
+    学生本地多余插件与额外加速组件不动。不抛异常。
     """
     d = cfg.get("defaults", {}) or {}
     root = Path(str(d.get("comfyui_root", "") or ""))
     comfy = root / "ComfyUI"
     custom = comfy / "custom_nodes"
     git_exe = gitops.find_git(cfg) or "git"
-    out_res: dict = {"applied": [], "failed": [], "skipped": [], "core": "noop"}
+    out_res: dict = {
+        "applied": [], "failed": [], "skipped": [], "core": "noop",
+        "frontend": "noop", "torch": "noop",
+        "accel_applied": [], "packages_applied": [],
+    }
     try:
         if diff is None:
             diff = compute_diff(target, snapshot_local(cfg))
@@ -476,6 +716,110 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
     if not diff:
         return out_res
 
+    # 1) 内核
+    core = diff.get("core") or {}
+    if core.get("needed") and core.get("target_commit"):
+        try:
+            _fetch_with_fallback(comfy, cfg, git_exe)
+            rc, _ = gitops.checkout(comfy, core["target_commit"], timeout=60, git_exe=git_exe)
+            out_res["core"] = "ok" if rc == 0 else "failed"
+        except Exception:  # noqa: BLE001
+            out_res["core"] = "failed"
+
+    # 2) PyTorch 环境
+    td = diff.get("torch") or {}
+    if td.get("needed") and td.get("target"):
+        try:
+            torch_ver = str(td.get("target") or "")
+            m_cu = re.search(r"\+cu(\d+)", torch_ver, re.I)
+            cu = "cu" + m_cu.group(1) if m_cu else ""
+            if not cu and td.get("cuda"):
+                cu = "cu" + str(td.get("cuda")).replace(".", "")
+            specs = [f"torch=={torch_ver}"]
+            if td.get("torchvision"):
+                specs.append(f"torchvision=={td['torchvision']}")
+            if td.get("torchaudio"):
+                specs.append(f"torchaudio=={td['torchaudio']}")
+            index_url = f"https://download.pytorch.org/whl/{cu}" if cu else ""
+            rc, _ = _pip_install(cfg, specs, index_url=index_url, timeout=1200)
+            out_res["torch"] = "ok" if rc == 0 else "failed"
+            if rc != 0:
+                out_res["failed"].append({"name": "PyTorch", "reason": "安装失败"})
+        except Exception:  # noqa: BLE001
+            out_res["torch"] = "failed"
+            out_res["failed"].append({"name": "PyTorch", "reason": "安装失败"})
+
+    # 3) 加速组件（先按 name==version --no-deps 镜像安装，失败回退 install_wheel）
+    accel_rows: list[dict] | None = None
+    for a in diff.get("accel") or []:
+        if not isinstance(a, dict) or not a.get("name"):
+            continue
+        name = str(a.get("name"))
+        act = str(a.get("action") or "")
+        if act == "ok":
+            continue
+        ok = True
+        if act in ("install", "update"):
+            ver = str(a.get("target") or "")
+            rc = 1
+            if ver:
+                rc, _ = _pip_install(cfg, [f"{name}=={ver}"], no_deps=True)
+            if rc != 0:
+                if accel_rows is None:
+                    accel_rows = accel.match_wheels(cfg)
+                row = next((r for r in accel_rows if r.get("name") == name), None)
+                item = dict(row or {"name": name})
+                res = accel.install_wheel(cfg, item, force=(act == "update"))
+                rc = 0 if res.get("ok") else 1
+            if rc == 0:
+                out_res["accel_applied"].append(name)
+            else:
+                ok = False
+                out_res["failed"].append({"name": name, "reason": "加速组件安装失败"})
+        if ok and bool(a.get("enabled")) != bool(a.get("current_enabled")):
+            try:
+                ac = cfg.setdefault("defaults", {}).setdefault("accel", {})
+                ac.setdefault("enabled", {})[name] = bool(a.get("enabled"))
+                config.save_config(cfg)
+                if name not in out_res["accel_applied"]:
+                    out_res["accel_applied"].append(name)
+            except Exception:  # noqa: BLE001
+                out_res["failed"].append({"name": name, "reason": "保存启用状态失败"})
+    if out_res["accel_applied"]:
+        accel.invalidate_cache()
+
+    # 4) 前端
+    fd = diff.get("frontend") or {}
+    if fd.get("needed") and fd.get("target"):
+        try:
+            rc, _ = _pip_install(cfg, [f"{_FRONTEND_PKG}=={fd['target']}"], no_deps=True)
+            out_res["frontend"] = "ok" if rc == 0 else "failed"
+            if rc != 0:
+                out_res["failed"].append({"name": "前端", "reason": "安装失败"})
+        except Exception:  # noqa: BLE001
+            out_res["frontend"] = "failed"
+            out_res["failed"].append({"name": "前端", "reason": "安装失败"})
+
+    # 5) 核心 Python 包（放在加速组件与前端之后，避免被前序依赖降级）
+    for p in diff.get("packages") or []:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        if str(p.get("action") or "") not in ("install", "update"):
+            continue
+        name = str(p.get("name"))
+        ver = str(p.get("target") or "")
+        if not ver:
+            continue
+        try:
+            rc, _ = _pip_install(cfg, [f"{name}=={ver}"], no_deps=True)
+        except Exception:  # noqa: BLE001
+            rc = 1
+        if rc == 0:
+            out_res["packages_applied"].append(name)
+        else:
+            out_res["failed"].append({"name": name, "reason": "依赖包安装失败"})
+
+    # 6) Git 插件
     for a in diff.get("plugins") or []:
         name = str(a.get("name") or "")
         act = str(a.get("action") or "")
@@ -536,13 +880,5 @@ def apply_snapshot(cfg: dict, target: dict, diff: dict | None = None) -> dict:
             out_res["failed"].append({"name": name, "reason": "操作失败"})
             continue
 
-    core = diff.get("core") or {}
-    if core.get("needed") and core.get("target_commit"):
-        try:
-            _fetch_with_fallback(comfy, cfg, git_exe)
-            rc, _ = gitops.checkout(comfy, core["target_commit"], timeout=60, git_exe=git_exe)
-            out_res["core"] = "ok" if rc == 0 else "failed"
-        except Exception:  # noqa: BLE001
-            out_res["core"] = "failed"
     changelog.record_env_sync(cfg, target, diff, out_res)
     return out_res

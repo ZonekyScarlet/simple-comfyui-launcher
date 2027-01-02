@@ -56,9 +56,16 @@ def main() -> int:
 
     core = snap.get("core", {}) or {}
     cnt = snap.get("counts", {}) or {}
+    fe = ((snap.get("frontend") or {}) if isinstance(snap.get("frontend"), dict) else {}).get("version") or "未检测"
+    torch_info = snap.get("torch") if isinstance(snap.get("torch"), dict) else {}
+    torch_ver = str(torch_info.get("torch") or "未检测")
+    cuda = str(torch_info.get("cuda") or "")
     print(f"快照编号：{snap.get('snapshot_id', '')}")
     print(f"内核：{core.get('short', '—')}（{core.get('subject', '')}）· 分支 {core.get('branch', '—')}")
     print(f"插件：{cnt.get('plugins', len(snap.get('plugins', [])))} 个（禁用 {cnt.get('disabled', 0)} 个）")
+    print(f"前端：{fe} · PyTorch：{torch_ver}" + (f"（CUDA {cuda}）" if cuda else ""))
+    print(f"加速组件：{cnt.get('accel', len(snap.get('accel', [])))} 个 · "
+          f"核心包：{cnt.get('packages', len(snap.get('packages', {})))} 个")
 
     if args.dry_run:
         print("[OK] --dry-run 模式，未推送")

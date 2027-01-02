@@ -72,12 +72,9 @@ class _AccelPage:
         self.force_btn.setToolTip("重新安装所选组件，覆盖已安装版本")
         self.uninstall_btn.setToolTip("卸载所选且已安装的组件，并关闭对应启用开关")
         self.abort_btn.setToolTip("终止正在进行的安装或卸载任务")
-        self.xformers_chk = QCheckBox("同时安装 xformers")
-        self.xformers_chk.setToolTip("安装时把与 Torch/CUDA 配套的 xformers 一起装上")
         for b in (self.install_btn, self.force_btn, self.uninstall_btn, self.abort_btn):
             b.setCursor(Qt.PointingHandCursor)
             act.addWidget(b)
-        act.addWidget(self.xformers_chk)
         act.addStretch(1)
         lay.addLayout(act)
 
@@ -257,8 +254,6 @@ class _AccelPage:
         if self.st["installing"] or self.st["busy"]:
             return
         names = list(target_names) if target_names is not None else self._selected()
-        if target_names is None and self.xformers_chk.isChecked() and "xformers" not in names:
-            names.append("xformers")
         if not names:
             QMessageBox.information(self.panel, "提示", "请先在表格第一列勾选要安装或修复的组件。")
             return

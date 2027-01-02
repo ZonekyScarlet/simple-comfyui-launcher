@@ -82,14 +82,19 @@ def register(app, panel) -> None:
     cur_core.setTextInteractionFlags(Qt.TextSelectableByMouse)
     cur_plugins = QLabel("插件：读取中…")
     cur_plugins.setWordWrap(True)
+    cur_env = QLabel("前端 检测中 · PyTorch 检测中 · 加速组件 0 个 · 核心包 0 个")
+    cur_env.setWordWrap(True)
+    cur_env.setTextInteractionFlags(Qt.TextSelectableByMouse)
     cv.addWidget(cur_core)
     cv.addWidget(cur_plugins)
+    cv.addWidget(cur_env)
     lay.addWidget(cur_card)
 
     def _apply_current(snap: dict | None) -> None:
         if not snap:
             cur_core.setText("内核：未读取到（请确认整合包路径与 git 仓库）")
             cur_plugins.setText("插件：未读取到")
+            cur_env.setText("前端 — · PyTorch — · 加速组件 0 个 · 核心包 0 个")
             return
         core = snap.get("core", {}) or {}
         if core.get("commit"):
@@ -101,6 +106,12 @@ def register(app, panel) -> None:
             cur_core.setToolTip("")
         cnt = snap.get("counts", {}) or {}
         cur_plugins.setText(f"git 插件：{cnt.get('plugins', len(snap.get('plugins', [])))} 个（其中禁用 {cnt.get('disabled', 0)} 个）")
+        fe_ver = str(((snap.get("frontend") or {}) if isinstance(snap.get("frontend"), dict) else {}).get("version") or "")
+        torch_ver = str(((snap.get("torch") or {}) if isinstance(snap.get("torch"), dict) else {}).get("torch") or "")
+        cur_env.setText(
+            f"前端 {fe_ver or '未检测'} · PyTorch {torch_ver or '未检测'} · "
+            f"加速组件 {len(snap.get('accel') or [])} 个 · 核心包 {len(snap.get('packages') or {})} 个"
+        )
 
     # ---------- 同步区（学生端） ----------
     sync_card = _card()
@@ -141,7 +152,7 @@ def register(app, panel) -> None:
     diff_table.setColumnWidth(0, 82)
     diff_table.setColumnWidth(1, 220)
     diff_table.setMinimumHeight(118)
-    diff_table.setMaximumHeight(190)
+    diff_table.setMaximumHeight(260)
     sv.addWidget(diff_table)
 
     s_foot = QHBoxLayout()
@@ -175,6 +186,32 @@ def register(app, panel) -> None:
         if core.get("needed"):
             rows.append(("对齐内核", "ComfyUI 内核",
                          f"本地 {core.get('current_short') or '—'} → 快照 {core.get('target_short') or '—'}"))
+        fe = diff.get("frontend", {}) or {}
+        if fe.get("needed"):
+            rows.append(("切换前端", "ComfyUI 前端",
+                         f"本地 {fe.get('current') or '未安装'} → 快照 {fe.get('target') or '—'}"))
+        td = diff.get("torch", {}) or {}
+        if td.get("needed"):
+            extra = f"（CUDA {td.get('cuda')}）" if td.get("cuda") else ""
+            rows.append(("切换 PyTorch", "PyTorch 环境",
+                         f"本地 {td.get('current') or '未检测'} → 快照 {td.get('target') or '—'}{extra}"))
+        for a in diff.get("accel") or []:
+            act = a.get("action")
+            name = a.get("name", "")
+            if act == "install":
+                rows.append(("安装组件", name, f"快照版本 {a.get('target') or '—'}"))
+            elif act == "update":
+                rows.append(("对齐组件", name, f"本地 {a.get('current') or '—'} → 快照 {a.get('target') or '—'}"))
+            elif act == "toggle":
+                rows.append(("启用组件" if a.get("enabled") else "禁用组件", name,
+                             "同步后设为启用" if a.get("enabled") else "同步后设为禁用"))
+        for p in diff.get("packages") or []:
+            act = p.get("action")
+            name = p.get("name", "")
+            if act == "install":
+                rows.append(("安装依赖包", name, f"快照版本 {p.get('target') or '—'}"))
+            elif act == "update":
+                rows.append(("对齐依赖包", name, f"本地 {p.get('current') or '—'} → 快照 {p.get('target') or '—'}"))
         for a in diff.get("plugins") or []:
             act = a.get("action")
             name = a.get("name", "")
@@ -242,6 +279,14 @@ def register(app, panel) -> None:
             parts = []
             if s.get("core_changed"):
                 parts.append("内核 1")
+            if s.get("frontend_changed"):
+                parts.append("前端 1")
+            if s.get("torch_changed"):
+                parts.append("PyTorch 1")
+            if s.get("accel_changes"):
+                parts.append(f"加速组件 {s.get('accel_changes')}")
+            if s.get("package_changes"):
+                parts.append(f"核心包 {s.get('package_changes')}")
             if s.get("install"):
                 parts.append(f"安装 {s.get('install')}")
             if s.get("update"):
@@ -287,6 +332,14 @@ def register(app, panel) -> None:
         lines = []
         if s.get("core_changed"):
             lines.append("· 对齐 ComfyUI 内核版本")
+        if s.get("frontend_changed"):
+            lines.append("· 切换 ComfyUI 前端版本")
+        if s.get("torch_changed"):
+            lines.append("· 切换 PyTorch 环境（下载体积较大）")
+        if s.get("accel_changes"):
+            lines.append(f"· 调整 {s.get('accel_changes')} 个加速组件")
+        if s.get("package_changes"):
+            lines.append(f"· 对齐 {s.get('package_changes')} 个核心依赖包")
         if s.get("install"):
             lines.append(f"· 安装 {s.get('install')} 个快照中的插件")
         if s.get("update"):
@@ -296,7 +349,7 @@ def register(app, panel) -> None:
         if s.get("conflict"):
             lines.append(f"· 跳过 {s.get('conflict')} 个来源不同的插件")
         text = ("确定把当前环境对齐到发布快照吗？\n\n" + "\n".join(lines) +
-                "\n\n以仓库 sync 分支快照为准；只对齐内核与 git 插件，不会改动你的模型、工作流和额外安装的插件。\n"
+                "\n\n以仓库 sync 分支快照为准；不会改动你的模型、工作流和额外安装的插件。\n"
                 "同步完成后需重启 ComfyUI 生效。")
         if not ui.confirm(panel, "同步环境", text):
             return
@@ -319,15 +372,31 @@ def register(app, panel) -> None:
         failed = res.get("failed") or []
         skipped = res.get("skipped") or []
         core_res = res.get("core", "noop")
+        fe_res = res.get("frontend", "noop")
+        torch_res = res.get("torch", "noop")
+        accel_applied = res.get("accel_applied") or []
+        packages_applied = res.get("packages_applied") or []
         msgs = []
         if core_res == "ok":
             msgs.append("内核已切换")
         elif core_res == "failed":
             msgs.append("内核切换失败")
+        if fe_res == "ok":
+            msgs.append("前端已切换")
+        elif fe_res == "failed":
+            msgs.append("前端切换失败")
+        if torch_res == "ok":
+            msgs.append("PyTorch 已安装")
+        elif torch_res == "failed":
+            msgs.append("PyTorch 安装失败")
+        if accel_applied:
+            msgs.append(f"加速组件已处理 {len(accel_applied)} 个")
+        if packages_applied:
+            msgs.append(f"核心包已对齐 {len(packages_applied)} 个")
         if applied:
             msgs.append(f"插件已处理 {len(applied)} 个")
         if failed:
-            msgs.append(f"插件失败 {len(failed)} 个")
+            msgs.append(f"失败 {len(failed)} 项")
         if skipped:
             msgs.append(f"跳过 {len(skipped)} 个")
         summary = "，".join(msgs) if msgs else "没有需要处理的内容"
@@ -335,9 +404,14 @@ def register(app, panel) -> None:
         detail_lines = [summary]
         if failed:
             detail_lines.append("失败：" + "、".join(f"{f.get('name', '')}（{f.get('reason', '')}）" for f in failed[:8]))
+        if accel_applied:
+            detail_lines.append("加速组件：" + "、".join(accel_applied[:10]) + (" 等" if len(accel_applied) > 10 else ""))
+        if packages_applied:
+            detail_lines.append("核心包：" + "、".join(packages_applied[:10]) + (" 等" if len(packages_applied) > 10 else ""))
         if applied:
-            detail_lines.append("已处理：" + "、".join(applied[:10]) + (" 等" if len(applied) > 10 else ""))
-        box = QMessageBox.information if not failed and core_res != "failed" else QMessageBox.warning
+            detail_lines.append("已处理插件：" + "、".join(applied[:10]) + (" 等" if len(applied) > 10 else ""))
+        bad = bool(failed) or core_res == "failed" or fe_res == "failed" or torch_res == "failed"
+        box = QMessageBox.information if not bad else QMessageBox.warning
         box(panel, "同步完成" if box is QMessageBox.information else "同步结束（部分未完成）",
             "\n".join(detail_lines) + "\n\n重启 ComfyUI 后生效；模型与额外插件未改动。")
         # 刷新当前环境与差异

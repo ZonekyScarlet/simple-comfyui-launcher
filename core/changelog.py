@@ -224,7 +224,12 @@ def record_env_sync(cfg: dict, target: dict, diff: dict, result: dict) -> Path |
             return None
         applied = [str(x) for x in (result.get("applied") or []) if str(x)]
         core_ok = result.get("core") == "ok"
-        if not applied and not core_ok:
+        frontend_res = str(result.get("frontend") or "noop")
+        torch_res = str(result.get("torch") or "noop")
+        accel_applied = [str(x) for x in (result.get("accel_applied") or []) if str(x)]
+        packages_applied = [str(x) for x in (result.get("packages_applied") or []) if str(x)]
+        if (not applied and not core_ok and frontend_res != "ok" and torch_res != "ok"
+                and not accel_applied and not packages_applied):
             return None
         now = datetime.now()
         date_s = now.strftime("%Y-%m-%d")
@@ -249,6 +254,53 @@ def record_env_sync(cfg: dict, target: dict, diff: dict, result: dict) -> Path |
                 f"- 状态：{status}",
                 f"- 内核提交：{old_c} -> {new_c}",
             ]
+
+        fe_diff = diff.get("frontend") or {}
+        if frontend_res != "noop" or fe_diff.get("needed"):
+            status = {"ok": "已切换", "failed": "切换失败"}.get(frontend_res, "无需切换")
+            lines += [
+                "",
+                "## 前端版本",
+                "",
+                f"- 状态：{status}",
+                f"- comfyui-frontend-package：{fe_diff.get('current') or '未安装'} -> {fe_diff.get('target') or '未知'}",
+            ]
+
+        torch_diff = diff.get("torch") or {}
+        if torch_res != "noop" or torch_diff.get("needed"):
+            status = {"ok": "已安装", "failed": "安装失败"}.get(torch_res, "无需安装")
+            lines += [
+                "",
+                "## PyTorch 环境",
+                "",
+                f"- 状态：{status}",
+                f"- Torch：{torch_diff.get('current') or '未检测'} -> {torch_diff.get('target') or '未知'}",
+            ]
+            if torch_diff.get("cuda"):
+                lines.append(f"- CUDA：{torch_diff.get('cuda')}")
+            if torch_diff.get("torchvision"):
+                lines.append(f"- torchvision：{torch_diff.get('torchvision')}")
+            if torch_diff.get("torchaudio"):
+                lines.append(f"- torchaudio：{torch_diff.get('torchaudio')}")
+
+        if accel_applied:
+            accel_diff = {str(a.get("name")): a for a in (diff.get("accel") or [])
+                          if isinstance(a, dict) and a.get("name")}
+            lines += ["", "## 加速组件", ""]
+            for name in accel_applied:
+                a = accel_diff.get(name) or {}
+                state = "启用" if a.get("enabled") else "禁用"
+                lines.append(
+                    f"- {name}：{a.get('current') or '未安装'} -> {a.get('target') or '未知'}（{state}）"
+                )
+
+        if packages_applied:
+            pkg_diff = {str(p.get("name")): p for p in (diff.get("packages") or [])
+                        if isinstance(p, dict) and p.get("name")}
+            lines += ["", "## 核心依赖包", ""]
+            for name in packages_applied:
+                p = pkg_diff.get(name) or {}
+                lines.append(f"- {name}：{p.get('current') or '未安装'} -> {p.get('target') or '未知'}")
 
         actions = {}
         for a in diff.get("plugins") or []:
